@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"net/http"
 	"os"
 	"sync"
@@ -52,9 +53,10 @@ func TestDispatchAndConcurrencyIntegration(t *testing.T) {
 	dispatchRepo := repository.NewDispatchRepository(pool)
 	router := newTestRiderRouter(dispatchRepo, orderRepo, tm)
 
-	// Isolated test coordinates in the middle of the South Atlantic so unrelated DB rows never interfere.
-	const baseLat = -35.0
-	const baseLng = -15.0
+	// Unique, deterministic-within-run geographic center in the South Pacific
+	// (0.5° grid ≈ 55 km spacing, >> 10 km dispatch radius) so riders from
+	// other test suites or earlier failed runs do not collide.
+	baseLat, baseLng := uniqueDispatchTestCenter(uuid.New())
 
 	opts := repository.DispatchOptions{
 		RadiusKM:   10.0,
@@ -77,8 +79,19 @@ func TestDispatchAndConcurrencyIntegration(t *testing.T) {
 			if _, err := pool.Exec(bg, "DELETE FROM dispatch_jobs WHERE order_id = $1", oid); err != nil {
 				t.Logf("cleanup dispatch_jobs %s: %v", oid, err)
 			}
+			if _, err := pool.Exec(bg, "DELETE FROM order_idempotency_keys WHERE order_id = $1", oid); err != nil {
+				t.Logf("cleanup order_idempotency_keys %s: %v", oid, err)
+			}
+			if _, err := pool.Exec(bg, "DELETE FROM processed_webhook_events WHERE order_id = $1", oid); err != nil {
+				t.Logf("cleanup processed_webhook_events %s: %v", oid, err)
+			}
 			if _, err := pool.Exec(bg, "DELETE FROM orders WHERE id = $1", oid); err != nil {
 				t.Logf("cleanup orders %s: %v", oid, err)
+			}
+		}
+		for _, uid := range cleanupUsers {
+			if _, err := pool.Exec(bg, "DELETE FROM riders WHERE user_id = $1", uid); err != nil {
+				t.Logf("cleanup riders %s: %v", uid, err)
 			}
 		}
 		for _, uid := range cleanupUsers {
@@ -175,19 +188,10 @@ func TestDispatchAndConcurrencyIntegration(t *testing.T) {
 		_, _ = pool.Exec(context.Background(), `UPDATE dispatch_offers SET status = 'EXPIRED' WHERE order_id = $1 AND status = 'PENDING'`, orderID)
 	}
 
-	// Drain any pre-existing jobs at start only for clean isolation on a fresh test DB.
 	custID, custTok := createUser(auth.RoleCustomer)
 	restID, restTok := createUser(auth.RoleRestaurant)
 	adminID, adminTok := createUser(auth.RoleAdmin)
 	_ = adminID
-
-	// Ensure no stale PENDING jobs or offers from prior runs interfere with targeted single-job assertions.
-	if _, err := pool.Exec(ctx, `UPDATE dispatch_jobs SET status = 'CANCELLED' WHERE status = 'PENDING'`); err != nil {
-		t.Fatalf("clean stale pending jobs: %v", err)
-	}
-	if _, err := pool.Exec(ctx, `UPDATE dispatch_offers SET status = 'EXPIRED' WHERE status = 'PENDING'`); err != nil {
-		t.Fatalf("clean stale pending offers: %v", err)
-	}
 
 	// Test helper to query DB time minus delta so comparisons use PostgreSQL clock.
 	dbTimeAgo := func(d time.Duration) time.Time {
@@ -201,7 +205,9 @@ func TestDispatchAndConcurrencyIntegration(t *testing.T) {
 	t.Run("READY enqueues dispatch job asynchronously without offering inline", func(t *testing.T) {
 		fresh := dbTimeAgo(1 * time.Second)
 		riderID, riderTok := createRider(1, baseLat, baseLng, &fresh)
+		defer func() { _, _ = pool.Exec(ctx, `UPDATE riders SET active = false WHERE user_id = $1`, riderID) }()
 		orderID := createReadyOrder(custID, custTok, restID, restTok, baseLat, baseLng)
+		defer cleanupOrderDispatch(orderID)
 
 		// Immediately after READY, job must exist as PENDING and no offer should exist yet.
 		var pendingJobs int
@@ -280,9 +286,6 @@ func TestDispatchAndConcurrencyIntegration(t *testing.T) {
 		if assignStatus != string(dispatch.AssignmentStatusDelivered) {
 			t.Fatalf("expected DELIVERED, got %s", assignStatus)
 		}
-
-		// Clean up rider so later subtests in this region aren't affected.
-		_, _ = pool.Exec(ctx, `UPDATE riders SET active = false WHERE user_id = $1`, riderID)
 	})
 
 	t.Run("stale rider >60s excluded and no-rider schedules retry delay", func(t *testing.T) {
@@ -291,6 +294,7 @@ func TestDispatchAndConcurrencyIntegration(t *testing.T) {
 		defer func() { _, _ = pool.Exec(ctx, `UPDATE riders SET active = false WHERE user_id = $1`, staleRiderID) }()
 
 		orderID := createReadyOrder(custID, custTok, restID, restTok, baseLat, baseLng)
+		defer cleanupOrderDispatch(orderID)
 		res, found, err := dispatchRepo.ProcessNextDispatchJob(ctx, opts)
 		if err != nil || !found {
 			t.Fatalf("expected job processed, found=%t err=%v", found, err)
@@ -468,8 +472,14 @@ func TestDispatchAndConcurrencyIntegration(t *testing.T) {
 		orderID := createReadyOrder(custID, custTok, restID, restTok, baseLat, baseLng)
 		defer cleanupOrderDispatch(orderID)
 		res1, found, err := dispatchRepo.ProcessNextDispatchJob(ctx, opts)
-		if err != nil || !found || res1.RiderID == nil || *res1.RiderID != firstRider {
-			t.Fatalf("expected first offer to firstRider, got %+v err=%v", res1, err)
+		if err != nil || !found {
+			t.Fatalf("expected first offer job processed, found=%t err=%v", found, err)
+		}
+		if res1.OrderID != orderID {
+			t.Fatalf("expected job for order %s, got %s (action=%s)", orderID, res1.OrderID, res1.Action)
+		}
+		if res1.RiderID == nil || *res1.RiderID != firstRider || res1.OfferID == nil {
+			t.Fatalf("expected first offer to firstRider, got %+v", res1)
 		}
 
 		// Force expiry and verify expiry sweeper marks EXPIRED + re-enqueues dispatch job.
@@ -499,8 +509,14 @@ func TestDispatchAndConcurrencyIntegration(t *testing.T) {
 
 		// Even though firstRider is closer, retry must offer secondRider.
 		res2, found, err := dispatchRepo.ProcessNextDispatchJob(ctx, opts)
-		if err != nil || !found || res2.RiderID == nil || *res2.RiderID != secondRider {
-			t.Fatalf("expected second offer to secondRider %s, got %+v err=%v", secondRider, res2, err)
+		if err != nil || !found {
+			t.Fatalf("expected second offer job processed, found=%t err=%v", found, err)
+		}
+		if res2.OrderID != orderID {
+			t.Fatalf("expected job for order %s, got %s (action=%s)", orderID, res2.OrderID, res2.Action)
+		}
+		if res2.RiderID == nil || *res2.RiderID != secondRider {
+			t.Fatalf("expected second offer to secondRider %s, got %+v", secondRider, res2)
 		}
 
 		// Verify DB unique constraint blocks offering the same order to firstRider again.
@@ -628,9 +644,19 @@ func runCapacityRace(
 	defer func() { _, _ = pool.Exec(ctx, `UPDATE riders SET active = false WHERE user_id = $1`, riderID) }()
 
 	orderIDs := make([]uuid.UUID, 0, numOrders)
+	orderSet := make(map[uuid.UUID]struct{}, numOrders)
 	for i := 0; i < numOrders; i++ {
-		orderIDs = append(orderIDs, createReadyOrder(custID, custTok, restID, restTok, baseLat, baseLng))
+		oid := createReadyOrder(custID, custTok, restID, restTok, baseLat, baseLng)
+		orderIDs = append(orderIDs, oid)
+		orderSet[oid] = struct{}{}
 	}
+	defer func() {
+		// Cancel leftover retry jobs and pending offers so they don't leak into subsequent subtests.
+		for _, oid := range orderIDs {
+			_, _ = pool.Exec(ctx, `UPDATE dispatch_jobs SET status = 'CANCELLED' WHERE order_id = $1 AND status = 'PENDING'`, oid)
+			_, _ = pool.Exec(ctx, `UPDATE dispatch_offers SET status = 'EXPIRED' WHERE order_id = $1 AND status = 'PENDING'`, oid)
+		}
+	}()
 
 	start := make(chan struct{})
 	var wg sync.WaitGroup
@@ -651,6 +677,10 @@ func runCapacityRace(
 			}
 			if !found {
 				errCh <- fmt.Errorf("expected to claim a dispatch job")
+				return
+			}
+			if _, ours := orderSet[res.OrderID]; !ours {
+				errCh <- fmt.Errorf("claimed dispatch job for unexpected order %s (action=%s)", res.OrderID, res.Action)
 				return
 			}
 			mu.Lock()
@@ -688,12 +718,16 @@ func runCapacityRace(
 		t.Fatalf("capacity=%d orders=%d: expected offered=%d retry=%d, got offered=%d retry=%d",
 			riderCapacity, numOrders, riderCapacity, numOrders-riderCapacity, offeredCount, retryCount)
 	}
+}
 
-	// Cancel leftover retry jobs and pending offers so they don't leak into subsequent subtests.
-	for _, oid := range orderIDs {
-		_, _ = pool.Exec(ctx, `UPDATE dispatch_jobs SET status = 'CANCELLED' WHERE order_id = $1 AND status = 'PENDING'`, oid)
-		_, _ = pool.Exec(ctx, `UPDATE dispatch_offers SET status = 'EXPIRED' WHERE order_id = $1 AND status = 'PENDING'`, oid)
-	}
+func uniqueDispatchTestCenter(runID uuid.UUID) (float64, float64) {
+	h := fnv.New64a()
+	_, _ = h.Write(runID[:])
+	sum := h.Sum64()
+	// 60 latitude slots in [-55.0, -25.5] and 120 longitude slots in [-155.0, -95.5] at 0.5° (~55 km) spacing.
+	latSlot := sum % 60
+	lngSlot := (sum / 60) % 120
+	return -55.0 + float64(latSlot)*0.5, -155.0 + float64(lngSlot)*0.5
 }
 
 func assertUniqueViolation(t *testing.T, err error, label string) {

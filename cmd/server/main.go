@@ -18,6 +18,8 @@ import (
 	"github.com/D-pixel-crime/tomato-live/internal/handlers"
 	"github.com/D-pixel-crime/tomato-live/internal/middleware"
 	"github.com/D-pixel-crime/tomato-live/internal/repository"
+	"github.com/D-pixel-crime/tomato-live/internal/support"
+	"github.com/D-pixel-crime/tomato-live/internal/tracking"
 	"github.com/D-pixel-crime/tomato-live/migrations"
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -75,7 +77,8 @@ func main() {
 		dispatchWorker.Run(ctx)
 	}()
 
-	router := newRouter(cfg, pool, tokens)
+	trackingHub := tracking.NewHub()
+	router := newRouter(cfg, pool, tokens, trackingHub)
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,
 		Handler:           router,
@@ -83,13 +86,21 @@ func main() {
 	}
 
 	go func() {
-		log.Printf("server listening on :%s (eval_hooks=%t)", cfg.Port, cfg.EnableEvalHooks)
+		log.Printf(
+			"server listening on :%s (eval_hooks=%t ai_configured=%t eta_speed_kmh=%.1f eta_buffer_min=%d)",
+			cfg.Port,
+			cfg.EnableEvalHooks,
+			cfg.AIAPIKey != "",
+			cfg.ETAAvgSpeedKMH,
+			cfg.ETABufferMinutes,
+		)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Fatalf("server error: %v", err)
 		}
 	}()
 
 	<-ctx.Done()
+	trackingHub.Close()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -99,7 +110,11 @@ func main() {
 	workerWG.Wait()
 }
 
-func newRouter(cfg config.Config, pool *pgxpool.Pool, tokens *auth.TokenManager) *gin.Engine {
+func newRouter(cfg config.Config, pool *pgxpool.Pool, tokens *auth.TokenManager, trackingHub *tracking.Hub) *gin.Engine {
+	if trackingHub == nil {
+		trackingHub = tracking.NewHub()
+	}
+
 	router := gin.New()
 	router.HandleMethodNotAllowed = true
 	router.Use(gin.Logger(), gin.Recovery())
@@ -113,16 +128,38 @@ func newRouter(cfg config.Config, pool *pgxpool.Pool, tokens *auth.TokenManager)
 
 	router.GET("/health", handlers.Health(pool))
 
+	etaCfg := tracking.ETAConfig{
+		AvgSpeedKMH:   cfg.ETAAvgSpeedKMH,
+		BufferMinutes: cfg.ETABufferMinutes,
+	}.WithDefaults()
+
 	orderRepo := repository.NewOrderRepository(pool)
-	orderHandler := handlers.NewOrderHandler(orderRepo)
-	paymentHandler := handlers.NewPaymentHandler(orderRepo, cfg.WebhookSecret)
 	dispatchRepo := repository.NewDispatchRepository(pool)
+	trackingRepo := repository.NewTrackingRepository(pool)
+	publisher := handlers.NewHubPublisher(trackingRepo, trackingHub, etaCfg, log.Default())
+
+	orderHandler := handlers.NewOrderHandler(orderRepo)
+	orderHandler.SetPublisher(publisher)
+	paymentHandler := handlers.NewPaymentHandler(orderRepo, cfg.WebhookSecret)
+	paymentHandler.SetPublisher(publisher)
 	riderHandler := handlers.NewRiderHandler(dispatchRepo)
+	riderHandler.SetPublisher(publisher)
+	trackingHandler := handlers.NewTrackingHandler(trackingRepo, trackingHub, etaCfg)
+
+	supportService := support.NewService(trackingRepo, support.Config{
+		APIKey:    cfg.AIAPIKey,
+		BaseURL:   cfg.AIBaseURL,
+		Model:     cfg.AIModel,
+		ETAConfig: etaCfg,
+	})
+	supportHandler := handlers.NewSupportHandler(supportService)
 
 	authed := router.Group("/api", middleware.Auth(tokens))
 	authed.POST("/orders", middleware.RequireCustomer(), orderHandler.CreateOrder)
 	authed.POST("/orders/:id/status", orderHandler.UpdateOrderStatus)
 	authed.GET("/orders/:id", orderHandler.GetOrder)
+	authed.GET("/orders/:id/track", trackingHandler.TrackOrder)
+	authed.POST("/support/ask", supportHandler.Ask)
 	authed.POST("/riders/:id/location", riderHandler.UpdateLocation)
 	authed.GET("/riders/:id/offers", riderHandler.ListOffers)
 	authed.POST("/riders/:id/offers/:offerId/accept", riderHandler.AcceptOffer)

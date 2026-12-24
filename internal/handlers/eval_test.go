@@ -221,7 +221,8 @@ func TestCreateActorsIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("database.Connect: %v", err)
 	}
-	defer pool.Close()
+	// Register pool close before row cleanup so LIFO t.Cleanup deletes rows while the pool is still open.
+	t.Cleanup(pool.Close)
 
 	if err := database.Migrate(ctx, pool, migrations.Files); err != nil {
 		t.Fatalf("database.Migrate: %v", err)
@@ -255,8 +256,16 @@ func TestCreateActorsIntegration(t *testing.T) {
 
 	var createdIDs []uuid.UUID
 	t.Cleanup(func() {
+		bg := context.Background()
 		for _, id := range createdIDs {
-			_, _ = pool.Exec(context.Background(), "DELETE FROM users WHERE id = $1", id)
+			if _, err := pool.Exec(bg, "DELETE FROM riders WHERE user_id = $1", id); err != nil {
+				t.Logf("cleanup riders %s: %v", id, err)
+			}
+		}
+		for _, id := range createdIDs {
+			if _, err := pool.Exec(bg, "DELETE FROM users WHERE id = $1", id); err != nil {
+				t.Logf("cleanup users %s: %v", id, err)
+			}
 		}
 	})
 

@@ -156,7 +156,8 @@ func TestOrdersAndPaymentsIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("database.Connect: %v", err)
 	}
-	defer pool.Close()
+	// Register pool close before row cleanup so LIFO t.Cleanup deletes rows while the pool is still open.
+	t.Cleanup(pool.Close)
 
 	if err := database.Migrate(ctx, pool, migrations.Files); err != nil {
 		t.Fatalf("database.Migrate: %v", err)
@@ -199,11 +200,36 @@ func TestOrdersAndPaymentsIntegration(t *testing.T) {
 
 	var createdOrderIDs []uuid.UUID
 	t.Cleanup(func() {
+		bg := context.Background()
 		for _, oid := range createdOrderIDs {
-			_, _ = pool.Exec(context.Background(), "DELETE FROM orders WHERE id = $1", oid)
+			if _, err := pool.Exec(bg, "DELETE FROM order_assignments WHERE order_id = $1", oid); err != nil {
+				t.Logf("cleanup order_assignments %s: %v", oid, err)
+			}
+			if _, err := pool.Exec(bg, "DELETE FROM dispatch_offers WHERE order_id = $1", oid); err != nil {
+				t.Logf("cleanup dispatch_offers %s: %v", oid, err)
+			}
+			if _, err := pool.Exec(bg, "DELETE FROM dispatch_jobs WHERE order_id = $1", oid); err != nil {
+				t.Logf("cleanup dispatch_jobs %s: %v", oid, err)
+			}
+			if _, err := pool.Exec(bg, "DELETE FROM order_idempotency_keys WHERE order_id = $1", oid); err != nil {
+				t.Logf("cleanup order_idempotency_keys %s: %v", oid, err)
+			}
+			if _, err := pool.Exec(bg, "DELETE FROM processed_webhook_events WHERE order_id = $1", oid); err != nil {
+				t.Logf("cleanup processed_webhook_events %s: %v", oid, err)
+			}
+			if _, err := pool.Exec(bg, "DELETE FROM orders WHERE id = $1", oid); err != nil {
+				t.Logf("cleanup orders %s: %v", oid, err)
+			}
 		}
 		for _, u := range users {
-			_, _ = pool.Exec(context.Background(), "DELETE FROM users WHERE id = $1", u.ID)
+			if _, err := pool.Exec(bg, "DELETE FROM riders WHERE user_id = $1", u.ID); err != nil {
+				t.Logf("cleanup riders %s: %v", u.ID, err)
+			}
+		}
+		for _, u := range users {
+			if _, err := pool.Exec(bg, "DELETE FROM users WHERE id = $1", u.ID); err != nil {
+				t.Logf("cleanup users %s: %v", u.ID, err)
+			}
 		}
 	})
 

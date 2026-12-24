@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/D-pixel-crime/tomato-live/internal/dispatch"
+	"github.com/D-pixel-crime/tomato-live/internal/support"
+	"github.com/D-pixel-crime/tomato-live/internal/tracking"
 )
 
 const (
@@ -30,6 +32,11 @@ type Config struct {
 	DispatchPollInterval time.Duration
 	DispatchBatchSize    int
 	DispatchRetryDelay   time.Duration
+	ETAAvgSpeedKMH       float64
+	ETABufferMinutes     int
+	AIAPIKey             string
+	AIModel              string
+	AIBaseURL            string
 }
 
 func Load() (Config, error) {
@@ -42,6 +49,11 @@ func Load() (Config, error) {
 		DispatchPollInterval: dispatch.DefaultPollInterval,
 		DispatchBatchSize:    dispatch.DefaultBatchSize,
 		DispatchRetryDelay:   dispatch.DefaultRetryDelay,
+		ETAAvgSpeedKMH:       tracking.DefaultETAAvgSpeedKMH,
+		ETABufferMinutes:     tracking.DefaultETABufferMinutes,
+		AIAPIKey:             strings.TrimSpace(os.Getenv("AI_API_KEY")),
+		AIModel:              strings.TrimSpace(os.Getenv("AI_MODEL")),
+		AIBaseURL:            strings.TrimSpace(os.Getenv("AI_BASE_URL")),
 	}
 
 	var errs []error
@@ -118,6 +130,37 @@ func Load() (Config, error) {
 			errs = append(errs, fmt.Errorf("DISPATCH_RETRY_DELAY_SECONDS must be a positive integer"))
 		} else {
 			cfg.DispatchRetryDelay = time.Duration(secs) * time.Second
+		}
+	}
+
+	if raw := strings.TrimSpace(os.Getenv("ETA_AVG_SPEED_KMH")); raw != "" {
+		speed, err := strconv.ParseFloat(raw, 64)
+		if err != nil || math.IsNaN(speed) || math.IsInf(speed, 0) || speed <= 0 {
+			errs = append(errs, fmt.Errorf("ETA_AVG_SPEED_KMH must be a positive number"))
+		} else {
+			cfg.ETAAvgSpeedKMH = speed
+		}
+	}
+
+	if raw := strings.TrimSpace(os.Getenv("ETA_BUFFER_MINUTES")); raw != "" {
+		buf, err := strconv.Atoi(raw)
+		if err != nil || buf < 0 {
+			errs = append(errs, fmt.Errorf("ETA_BUFFER_MINUTES must be a non-negative integer"))
+		} else {
+			cfg.ETABufferMinutes = buf
+		}
+	}
+
+	if cfg.AIModel == "" {
+		cfg.AIModel = support.DefaultAIModel
+	}
+
+	if cfg.AIBaseURL == "" {
+		cfg.AIBaseURL = support.DefaultAIBaseURL
+	} else {
+		u, err := url.Parse(cfg.AIBaseURL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			errs = append(errs, fmt.Errorf("AI_BASE_URL must be a valid http:// or https:// URL"))
 		}
 	}
 

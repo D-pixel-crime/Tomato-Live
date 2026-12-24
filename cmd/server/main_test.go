@@ -20,7 +20,7 @@ func TestEvalRouteDisabledReturns404Envelope(t *testing.T) {
 		t.Fatalf("NewTokenManager: %v", err)
 	}
 
-	router := newRouter(config.Config{EnableEvalHooks: false}, nil, tm)
+	router := newRouter(config.Config{EnableEvalHooks: false}, nil, tm, nil)
 
 	req := httptest.NewRequest(http.MethodPost, "/api/eval/actors", nil)
 	rec := httptest.NewRecorder()
@@ -45,7 +45,7 @@ func TestMethodNotAllowedEnvelope(t *testing.T) {
 		t.Fatalf("NewTokenManager: %v", err)
 	}
 
-	router := newRouter(config.Config{EnableEvalHooks: false}, nil, tm)
+	router := newRouter(config.Config{EnableEvalHooks: false}, nil, tm, nil)
 
 	req := httptest.NewRequest(http.MethodPost, "/health", nil)
 	rec := httptest.NewRecorder()

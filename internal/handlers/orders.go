@@ -15,6 +15,7 @@ import (
 	"github.com/D-pixel-crime/tomato-live/internal/middleware"
 	"github.com/D-pixel-crime/tomato-live/internal/orders"
 	"github.com/D-pixel-crime/tomato-live/internal/repository"
+	"github.com/D-pixel-crime/tomato-live/internal/tracking"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 )
@@ -122,11 +123,16 @@ func toOrderResponse(o repository.Order) OrderResponse {
 }
 
 type OrderHandler struct {
-	repo *repository.OrderRepository
+	repo      *repository.OrderRepository
+	publisher TrackingPublisher
 }
 
 func NewOrderHandler(repo *repository.OrderRepository) *OrderHandler {
 	return &OrderHandler{repo: repo}
+}
+
+func (h *OrderHandler) SetPublisher(publisher TrackingPublisher) {
+	h.publisher = publisher
 }
 
 func (h *OrderHandler) CreateOrder(c *gin.Context) {
@@ -263,6 +269,10 @@ func (h *OrderHandler) UpdateOrderStatus(c *gin.Context) {
 			middleware.WriteError(c, http.StatusInternalServerError, "database_error", "failed to update order status")
 		}
 		return
+	}
+
+	if h.publisher != nil {
+		h.publisher.PublishOrder(c.Request.Context(), updated.ID, tracking.EventStatusUpdated)
 	}
 
 	c.JSON(http.StatusOK, toOrderResponse(updated))

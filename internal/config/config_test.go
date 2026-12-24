@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/D-pixel-crime/tomato-live/internal/dispatch"
+	"github.com/D-pixel-crime/tomato-live/internal/support"
+	"github.com/D-pixel-crime/tomato-live/internal/tracking"
 )
 
 const (
@@ -44,6 +46,21 @@ func TestLoadValidDefaults(t *testing.T) {
 	}
 	if cfg.DispatchRetryDelay != dispatch.DefaultRetryDelay {
 		t.Fatalf("expected default DispatchRetryDelay %s, got %s", dispatch.DefaultRetryDelay, cfg.DispatchRetryDelay)
+	}
+	if cfg.ETAAvgSpeedKMH != tracking.DefaultETAAvgSpeedKMH {
+		t.Fatalf("expected default ETAAvgSpeedKMH %f, got %f", tracking.DefaultETAAvgSpeedKMH, cfg.ETAAvgSpeedKMH)
+	}
+	if cfg.ETABufferMinutes != tracking.DefaultETABufferMinutes {
+		t.Fatalf("expected default ETABufferMinutes %d, got %d", tracking.DefaultETABufferMinutes, cfg.ETABufferMinutes)
+	}
+	if cfg.AIAPIKey != "" {
+		t.Fatalf("expected empty AIAPIKey by default")
+	}
+	if cfg.AIModel != support.DefaultAIModel {
+		t.Fatalf("expected default AIModel %q, got %q", support.DefaultAIModel, cfg.AIModel)
+	}
+	if cfg.AIBaseURL != support.DefaultAIBaseURL {
+		t.Fatalf("expected default AIBaseURL %q, got %q", support.DefaultAIBaseURL, cfg.AIBaseURL)
 	}
 }
 
@@ -213,5 +230,29 @@ func TestLoadDispatchValidationErrors(t *testing.T) {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("expected error containing %q, got %q", want, err.Error())
 		}
+	}
+}
+
+func TestLoadETAAndAIValidation(t *testing.T) {
+	t.Setenv("PORT", "8080")
+	t.Setenv("DATABASE_URL", "postgres://user:pass@localhost:5432/db")
+	t.Setenv("JWT_SECRET", validSecret)
+	t.Setenv("WEBHOOK_SECRET", validWebhookSecret)
+	t.Setenv("ETA_AVG_SPEED_KMH", "0")
+	t.Setenv("ETA_BUFFER_MINUTES", "-1")
+	t.Setenv("AI_BASE_URL", "ftp://invalid.example.com")
+	t.Setenv("AI_API_KEY", "sk-super-secret-value")
+
+	_, err := Load()
+	if err == nil {
+		t.Fatalf("expected validation error, got nil")
+	}
+	for _, want := range []string{"ETA_AVG_SPEED_KMH", "ETA_BUFFER_MINUTES", "AI_BASE_URL"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("expected error containing %q, got %q", want, err.Error())
+		}
+	}
+	if strings.Contains(err.Error(), "sk-super-secret-value") {
+		t.Fatalf("error leaked AI_API_KEY value")
 	}
 }

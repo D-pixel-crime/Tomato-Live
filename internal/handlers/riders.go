@@ -12,6 +12,7 @@ import (
 	"github.com/D-pixel-crime/tomato-live/internal/middleware"
 	"github.com/D-pixel-crime/tomato-live/internal/orders"
 	"github.com/D-pixel-crime/tomato-live/internal/repository"
+	"github.com/D-pixel-crime/tomato-live/internal/tracking"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 )
@@ -69,11 +70,16 @@ type AcceptOfferResponse struct {
 }
 
 type RiderHandler struct {
-	repo *repository.DispatchRepository
+	repo      *repository.DispatchRepository
+	publisher TrackingPublisher
 }
 
 func NewRiderHandler(repo *repository.DispatchRepository) *RiderHandler {
 	return &RiderHandler{repo: repo}
+}
+
+func (h *RiderHandler) SetPublisher(publisher TrackingPublisher) {
+	h.publisher = publisher
 }
 
 func (h *RiderHandler) UpdateLocation(c *gin.Context) {
@@ -101,6 +107,10 @@ func (h *RiderHandler) UpdateLocation(c *gin.Context) {
 		}
 		middleware.WriteError(c, http.StatusInternalServerError, "database_error", "failed to update rider location")
 		return
+	}
+
+	if h.publisher != nil {
+		h.publisher.PublishRiderLocation(c.Request.Context(), loc.RiderID)
 	}
 
 	c.JSON(http.StatusOK, RiderLocationResponse{
@@ -174,6 +184,10 @@ func (h *RiderHandler) AcceptOffer(c *gin.Context) {
 			middleware.WriteError(c, http.StatusInternalServerError, "database_error", "failed to accept offer")
 		}
 		return
+	}
+
+	if h.publisher != nil {
+		h.publisher.PublishOrder(c.Request.Context(), result.OrderID, tracking.EventRiderAssigned)
 	}
 
 	c.JSON(http.StatusOK, AcceptOfferResponse{

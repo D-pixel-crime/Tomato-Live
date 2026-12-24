@@ -11,6 +11,7 @@ import (
 	"github.com/D-pixel-crime/tomato-live/internal/middleware"
 	"github.com/D-pixel-crime/tomato-live/internal/payments"
 	"github.com/D-pixel-crime/tomato-live/internal/repository"
+	"github.com/D-pixel-crime/tomato-live/internal/tracking"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 )
@@ -40,6 +41,7 @@ type PaymentWebhookResponse struct {
 
 type PaymentHandler struct {
 	repo      *repository.OrderRepository
+	publisher TrackingPublisher
 	secret    string
 	tolerance time.Duration
 	now       func() time.Time
@@ -52,6 +54,10 @@ func NewPaymentHandler(repo *repository.OrderRepository, secret string) *Payment
 		tolerance: payments.DefaultTimestampTolerance,
 		now:       time.Now,
 	}
+}
+
+func (h *PaymentHandler) SetPublisher(publisher TrackingPublisher) {
+	h.publisher = publisher
 }
 
 func (h *PaymentHandler) HandleWebhook(c *gin.Context) {
@@ -112,6 +118,10 @@ func (h *PaymentHandler) HandleWebhook(c *gin.Context) {
 			middleware.WriteError(c, http.StatusInternalServerError, "database_error", "failed to process payment webhook")
 		}
 		return
+	}
+
+	if !alreadyProcessed && h.publisher != nil {
+		h.publisher.PublishOrder(c.Request.Context(), order.ID, tracking.EventPaymentUpdated)
 	}
 
 	c.JSON(http.StatusOK, PaymentWebhookResponse{
