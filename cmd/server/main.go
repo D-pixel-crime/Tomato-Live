@@ -84,6 +84,17 @@ func newRouter(cfg config.Config, pool *pgxpool.Pool, tokens *auth.TokenManager)
 
 	router.GET("/health", handlers.Health(pool))
 
+	orderRepo := repository.NewOrderRepository(pool)
+	orderHandler := handlers.NewOrderHandler(orderRepo)
+	paymentHandler := handlers.NewPaymentHandler(orderRepo, cfg.WebhookSecret)
+
+	authed := router.Group("/api", middleware.Auth(tokens))
+	authed.POST("/orders", middleware.RequireCustomer(), orderHandler.CreateOrder)
+	authed.POST("/orders/:id/status", orderHandler.UpdateOrderStatus)
+	authed.GET("/orders/:id", orderHandler.GetOrder)
+
+	router.POST("/api/payments/webhook", paymentHandler.HandleWebhook)
+
 	if cfg.EnableEvalHooks {
 		actorRepo := repository.NewActorRepository(pool)
 		evalHandler := handlers.NewEvalHandler(actorRepo, tokens)

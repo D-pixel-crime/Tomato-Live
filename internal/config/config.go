@@ -10,22 +10,25 @@ import (
 )
 
 const (
-	defaultPort        = "8080"
-	minJWTSecretLength = 32
+	defaultPort            = "8080"
+	minJWTSecretLength     = 32
+	minWebhookSecretLength = 32
 )
 
 type Config struct {
 	Port            string
 	DatabaseURL     string
 	JWTSecret       string
+	WebhookSecret   string
 	EnableEvalHooks bool
 }
 
 func Load() (Config, error) {
 	cfg := Config{
-		Port:        strings.TrimSpace(os.Getenv("PORT")),
-		DatabaseURL: strings.TrimSpace(os.Getenv("DATABASE_URL")),
-		JWTSecret:   os.Getenv("JWT_SECRET"),
+		Port:          strings.TrimSpace(os.Getenv("PORT")),
+		DatabaseURL:   strings.TrimSpace(os.Getenv("DATABASE_URL")),
+		JWTSecret:     os.Getenv("JWT_SECRET"),
+		WebhookSecret: os.Getenv("WEBHOOK_SECRET"),
 	}
 
 	var errs []error
@@ -52,6 +55,12 @@ func Load() (Config, error) {
 		errs = append(errs, fmt.Errorf("JWT_SECRET is required"))
 	} else if len(cfg.JWTSecret) < minJWTSecretLength {
 		errs = append(errs, fmt.Errorf("JWT_SECRET must be at least %d bytes", minJWTSecretLength))
+	}
+
+	if strings.TrimSpace(cfg.WebhookSecret) == "" {
+		errs = append(errs, fmt.Errorf("WEBHOOK_SECRET is required"))
+	} else if len(cfg.WebhookSecret) < minWebhookSecretLength {
+		errs = append(errs, fmt.Errorf("WEBHOOK_SECRET must be at least %d bytes", minWebhookSecretLength))
 	}
 
 	if raw := strings.TrimSpace(os.Getenv("ENABLE_EVAL_HOOKS")); raw != "" {
