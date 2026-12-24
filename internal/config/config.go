@@ -3,32 +3,45 @@ package config
 import (
 	"errors"
 	"fmt"
+	"math"
 	"net/url"
 	"os"
 	"strconv"
 	"strings"
+	"time"
+
+	"github.com/D-pixel-crime/tomato-live/internal/dispatch"
 )
 
 const (
 	defaultPort            = "8080"
 	minJWTSecretLength     = 32
 	minWebhookSecretLength = 32
+	maxDispatchBatchSize   = 100
 )
 
 type Config struct {
-	Port            string
-	DatabaseURL     string
-	JWTSecret       string
-	WebhookSecret   string
-	EnableEvalHooks bool
+	Port                 string
+	DatabaseURL          string
+	JWTSecret            string
+	WebhookSecret        string
+	EnableEvalHooks      bool
+	DispatchRadiusKM     float64
+	DispatchPollInterval time.Duration
+	DispatchBatchSize    int
+	DispatchRetryDelay   time.Duration
 }
 
 func Load() (Config, error) {
 	cfg := Config{
-		Port:          strings.TrimSpace(os.Getenv("PORT")),
-		DatabaseURL:   strings.TrimSpace(os.Getenv("DATABASE_URL")),
-		JWTSecret:     os.Getenv("JWT_SECRET"),
-		WebhookSecret: os.Getenv("WEBHOOK_SECRET"),
+		Port:                 strings.TrimSpace(os.Getenv("PORT")),
+		DatabaseURL:          strings.TrimSpace(os.Getenv("DATABASE_URL")),
+		JWTSecret:            os.Getenv("JWT_SECRET"),
+		WebhookSecret:        os.Getenv("WEBHOOK_SECRET"),
+		DispatchRadiusKM:     dispatch.DefaultRadiusKM,
+		DispatchPollInterval: dispatch.DefaultPollInterval,
+		DispatchBatchSize:    dispatch.DefaultBatchSize,
+		DispatchRetryDelay:   dispatch.DefaultRetryDelay,
 	}
 
 	var errs []error
@@ -69,6 +82,42 @@ func Load() (Config, error) {
 			errs = append(errs, fmt.Errorf("ENABLE_EVAL_HOOKS must be a boolean"))
 		} else {
 			cfg.EnableEvalHooks = enabled
+		}
+	}
+
+	if raw := strings.TrimSpace(os.Getenv("DISPATCH_RADIUS_KM")); raw != "" {
+		radius, err := strconv.ParseFloat(raw, 64)
+		if err != nil || math.IsNaN(radius) || math.IsInf(radius, 0) || radius <= 0 {
+			errs = append(errs, fmt.Errorf("DISPATCH_RADIUS_KM must be a positive number"))
+		} else {
+			cfg.DispatchRadiusKM = radius
+		}
+	}
+
+	if raw := strings.TrimSpace(os.Getenv("DISPATCH_POLL_INTERVAL_MS")); raw != "" {
+		ms, err := strconv.Atoi(raw)
+		if err != nil || ms <= 0 {
+			errs = append(errs, fmt.Errorf("DISPATCH_POLL_INTERVAL_MS must be a positive integer"))
+		} else {
+			cfg.DispatchPollInterval = time.Duration(ms) * time.Millisecond
+		}
+	}
+
+	if raw := strings.TrimSpace(os.Getenv("DISPATCH_BATCH_SIZE")); raw != "" {
+		size, err := strconv.Atoi(raw)
+		if err != nil || size < 1 || size > maxDispatchBatchSize {
+			errs = append(errs, fmt.Errorf("DISPATCH_BATCH_SIZE must be between 1 and %d", maxDispatchBatchSize))
+		} else {
+			cfg.DispatchBatchSize = size
+		}
+	}
+
+	if raw := strings.TrimSpace(os.Getenv("DISPATCH_RETRY_DELAY_SECONDS")); raw != "" {
+		secs, err := strconv.Atoi(raw)
+		if err != nil || secs < 1 {
+			errs = append(errs, fmt.Errorf("DISPATCH_RETRY_DELAY_SECONDS must be a positive integer"))
+		} else {
+			cfg.DispatchRetryDelay = time.Duration(secs) * time.Second
 		}
 	}
 

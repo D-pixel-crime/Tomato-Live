@@ -7,12 +7,14 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/D-pixel-crime/tomato-live/internal/auth"
 	"github.com/D-pixel-crime/tomato-live/internal/config"
 	"github.com/D-pixel-crime/tomato-live/internal/database"
+	"github.com/D-pixel-crime/tomato-live/internal/dispatch"
 	"github.com/D-pixel-crime/tomato-live/internal/handlers"
 	"github.com/D-pixel-crime/tomato-live/internal/middleware"
 	"github.com/D-pixel-crime/tomato-live/internal/repository"
@@ -47,6 +49,32 @@ func main() {
 		log.Fatalf("failed to initialize token manager: %v", err)
 	}
 
+	dispatchRepo := repository.NewDispatchRepository(pool)
+	dispatchRunner := repository.NewDispatchRunner(dispatchRepo, repository.DispatchOptions{
+		RadiusKM:   cfg.DispatchRadiusKM,
+		StaleAfter: dispatch.DefaultRiderStaleAfter,
+		OfferTTL:   dispatch.DefaultOfferTTL,
+		RetryDelay: cfg.DispatchRetryDelay,
+	})
+	dispatchWorker := dispatch.NewWorker(dispatchRunner, dispatch.WorkerConfig{
+		PollInterval: cfg.DispatchPollInterval,
+		BatchSize:    cfg.DispatchBatchSize,
+	}, log.Default())
+
+	var workerWG sync.WaitGroup
+	workerWG.Add(1)
+	go func() {
+		defer workerWG.Done()
+		log.Printf(
+			"dispatch worker started (radius_km=%.1f poll_interval=%s batch_size=%d retry_delay=%s)",
+			cfg.DispatchRadiusKM,
+			cfg.DispatchPollInterval,
+			cfg.DispatchBatchSize,
+			cfg.DispatchRetryDelay,
+		)
+		dispatchWorker.Run(ctx)
+	}()
+
 	router := newRouter(cfg, pool, tokens)
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,
@@ -68,6 +96,7 @@ func main() {
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		log.Printf("graceful shutdown error: %v", err)
 	}
+	workerWG.Wait()
 }
 
 func newRouter(cfg config.Config, pool *pgxpool.Pool, tokens *auth.TokenManager) *gin.Engine {
@@ -87,11 +116,16 @@ func newRouter(cfg config.Config, pool *pgxpool.Pool, tokens *auth.TokenManager)
 	orderRepo := repository.NewOrderRepository(pool)
 	orderHandler := handlers.NewOrderHandler(orderRepo)
 	paymentHandler := handlers.NewPaymentHandler(orderRepo, cfg.WebhookSecret)
+	dispatchRepo := repository.NewDispatchRepository(pool)
+	riderHandler := handlers.NewRiderHandler(dispatchRepo)
 
 	authed := router.Group("/api", middleware.Auth(tokens))
 	authed.POST("/orders", middleware.RequireCustomer(), orderHandler.CreateOrder)
 	authed.POST("/orders/:id/status", orderHandler.UpdateOrderStatus)
 	authed.GET("/orders/:id", orderHandler.GetOrder)
+	authed.POST("/riders/:id/location", riderHandler.UpdateLocation)
+	authed.GET("/riders/:id/offers", riderHandler.ListOffers)
+	authed.POST("/riders/:id/offers/:offerId/accept", riderHandler.AcceptOffer)
 
 	router.POST("/api/payments/webhook", paymentHandler.HandleWebhook)
 

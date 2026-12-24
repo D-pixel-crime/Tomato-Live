@@ -126,12 +126,13 @@ func (h *EvalHandler) CreateActors(c *gin.Context) {
 		lat, lng := seedRiderLocation(baseLat, baseLng, i, req.Riders)
 		users = append(users, repository.User{ID: id, Role: auth.RoleRider, CreatedAt: now})
 		riders = append(riders, repository.Rider{
-			UserID:    id,
-			Capacity:  req.RiderCapacity,
-			Active:    true,
-			Lat:       lat,
-			Lng:       lng,
-			UpdatedAt: now,
+			UserID:     id,
+			Capacity:   req.RiderCapacity,
+			Active:     true,
+			Lat:        lat,
+			Lng:        lng,
+			LastSeenAt: &now,
+			UpdatedAt:  now,
 		})
 		resp.Riders = append(resp.Riders, EvalRiderResponse{
 			ID:       id.String(),

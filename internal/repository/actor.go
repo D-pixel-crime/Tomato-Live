@@ -18,12 +18,13 @@ type User struct {
 }
 
 type Rider struct {
-	UserID    uuid.UUID
-	Capacity  int
-	Active    bool
-	Lat       float64
-	Lng       float64
-	UpdatedAt time.Time
+	UserID     uuid.UUID
+	Capacity   int
+	Active     bool
+	Lat        float64
+	Lng        float64
+	LastSeenAt *time.Time
+	UpdatedAt  time.Time
 }
 
 type ActorRepository struct {
@@ -54,10 +55,10 @@ func (r *ActorRepository) CreateActors(ctx context.Context, users []User, riders
 	}
 
 	const insertRiderSQL = `
-		INSERT INTO riders (user_id, capacity, active, lat, lng, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6)`
+		INSERT INTO riders (user_id, capacity, active, lat, lng, last_seen_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)`
 	for _, rd := range riders {
-		batch.Queue(insertRiderSQL, rd.UserID, rd.Capacity, rd.Active, rd.Lat, rd.Lng, rd.UpdatedAt)
+		batch.Queue(insertRiderSQL, rd.UserID, rd.Capacity, rd.Active, rd.Lat, rd.Lng, rd.LastSeenAt, rd.UpdatedAt)
 	}
 
 	results := tx.SendBatch(ctx, batch)

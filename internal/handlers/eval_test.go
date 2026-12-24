@@ -278,11 +278,15 @@ func TestCreateActorsIntegration(t *testing.T) {
 		var capacity int
 		var active bool
 		var lat, lng float64
-		if err := pool.QueryRow(ctx, "SELECT capacity, active, lat, lng FROM riders WHERE user_id = $1", uid).Scan(&capacity, &active, &lat, &lng); err != nil {
+		var lastSeenAt *time.Time
+		if err := pool.QueryRow(ctx, "SELECT capacity, active, lat, lng, last_seen_at FROM riders WHERE user_id = $1", uid).Scan(&capacity, &active, &lat, &lng, &lastSeenAt); err != nil {
 			t.Fatalf("query rider %s: %v", uid, err)
 		}
 		if capacity != 3 || !active {
 			t.Fatalf("unexpected rider row: capacity=%d active=%t", capacity, active)
+		}
+		if lastSeenAt == nil || time.Since(*lastSeenAt) > time.Minute {
+			t.Fatalf("expected fresh last_seen_at on created eval rider, got %v", lastSeenAt)
 		}
 	}
 	for _, rs := range resp.Restaurants {

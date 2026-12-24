@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/D-pixel-crime/tomato-live/internal/auth"
+	"github.com/D-pixel-crime/tomato-live/internal/dispatch"
 	"github.com/D-pixel-crime/tomato-live/internal/orders"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -219,6 +220,33 @@ func (r *OrderRepository) UpdateOrderStatus(
 	updated, err := scanOrder(tx.QueryRow(ctx, updateSQL, string(targetStatus), orderID))
 	if err != nil {
 		return Order{}, fmt.Errorf("update order status: %w", err)
+	}
+
+	switch targetStatus {
+	case orders.StatusReady:
+		const enqueueDispatchSQL = `
+			INSERT INTO dispatch_jobs (id, order_id, status, attempts, available_at, created_at, updated_at)
+			VALUES ($1, $2, $3, 0, clock_timestamp(), clock_timestamp(), clock_timestamp())
+			ON CONFLICT (order_id) WHERE status = 'PENDING' DO NOTHING`
+		if _, err := tx.Exec(ctx, enqueueDispatchSQL, uuid.New(), orderID, string(dispatch.JobStatusPending)); err != nil {
+			return Order{}, fmt.Errorf("enqueue dispatch job: %w", err)
+		}
+	case orders.StatusPickedUp:
+		const updateAssignmentSQL = `
+			UPDATE order_assignments
+			SET status = $1, updated_at = clock_timestamp()
+			WHERE order_id = $2`
+		if _, err := tx.Exec(ctx, updateAssignmentSQL, string(dispatch.AssignmentStatusPickedUp), orderID); err != nil {
+			return Order{}, fmt.Errorf("update assignment status to PICKED_UP: %w", err)
+		}
+	case orders.StatusDelivered:
+		const updateAssignmentSQL = `
+			UPDATE order_assignments
+			SET status = $1, updated_at = clock_timestamp()
+			WHERE order_id = $2`
+		if _, err := tx.Exec(ctx, updateAssignmentSQL, string(dispatch.AssignmentStatusDelivered), orderID); err != nil {
+			return Order{}, fmt.Errorf("update assignment status to DELIVERED: %w", err)
+		}
 	}
 
 	if err := tx.Commit(ctx); err != nil {

@@ -3,6 +3,9 @@ package config
 import (
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/D-pixel-crime/tomato-live/internal/dispatch"
 )
 
 const (
@@ -30,6 +33,18 @@ func TestLoadValidDefaults(t *testing.T) {
 	if cfg.WebhookSecret != validWebhookSecret {
 		t.Fatalf("expected WebhookSecret to be loaded")
 	}
+	if cfg.DispatchRadiusKM != dispatch.DefaultRadiusKM {
+		t.Fatalf("expected default DispatchRadiusKM %f, got %f", dispatch.DefaultRadiusKM, cfg.DispatchRadiusKM)
+	}
+	if cfg.DispatchPollInterval != dispatch.DefaultPollInterval {
+		t.Fatalf("expected default DispatchPollInterval %s, got %s", dispatch.DefaultPollInterval, cfg.DispatchPollInterval)
+	}
+	if cfg.DispatchBatchSize != dispatch.DefaultBatchSize {
+		t.Fatalf("expected default DispatchBatchSize %d, got %d", dispatch.DefaultBatchSize, cfg.DispatchBatchSize)
+	}
+	if cfg.DispatchRetryDelay != dispatch.DefaultRetryDelay {
+		t.Fatalf("expected default DispatchRetryDelay %s, got %s", dispatch.DefaultRetryDelay, cfg.DispatchRetryDelay)
+	}
 }
 
 func TestLoadValidExplicitValues(t *testing.T) {
@@ -38,6 +53,10 @@ func TestLoadValidExplicitValues(t *testing.T) {
 	t.Setenv("JWT_SECRET", validSecret)
 	t.Setenv("WEBHOOK_SECRET", validWebhookSecret)
 	t.Setenv("ENABLE_EVAL_HOOKS", "true")
+	t.Setenv("DISPATCH_RADIUS_KM", "5.5")
+	t.Setenv("DISPATCH_POLL_INTERVAL_MS", "250")
+	t.Setenv("DISPATCH_BATCH_SIZE", "20")
+	t.Setenv("DISPATCH_RETRY_DELAY_SECONDS", "15")
 
 	cfg, err := Load()
 	if err != nil {
@@ -48,6 +67,18 @@ func TestLoadValidExplicitValues(t *testing.T) {
 	}
 	if !cfg.EnableEvalHooks {
 		t.Fatalf("expected EnableEvalHooks true")
+	}
+	if cfg.DispatchRadiusKM != 5.5 {
+		t.Fatalf("expected radius 5.5, got %f", cfg.DispatchRadiusKM)
+	}
+	if cfg.DispatchPollInterval != 250*time.Millisecond {
+		t.Fatalf("expected poll interval 250ms, got %s", cfg.DispatchPollInterval)
+	}
+	if cfg.DispatchBatchSize != 20 {
+		t.Fatalf("expected batch size 20, got %d", cfg.DispatchBatchSize)
+	}
+	if cfg.DispatchRetryDelay != 15*time.Second {
+		t.Fatalf("expected retry delay 15s, got %s", cfg.DispatchRetryDelay)
 	}
 }
 
@@ -155,5 +186,32 @@ func TestLoadValidationErrors(t *testing.T) {
 				t.Fatalf("error leaked WEBHOOK_SECRET value")
 			}
 		})
+	}
+}
+
+func TestLoadDispatchValidationErrors(t *testing.T) {
+	t.Setenv("PORT", "8080")
+	t.Setenv("DATABASE_URL", "postgres://user:pass@localhost:5432/db")
+	t.Setenv("JWT_SECRET", validSecret)
+	t.Setenv("WEBHOOK_SECRET", validWebhookSecret)
+	t.Setenv("ENABLE_EVAL_HOOKS", "false")
+	t.Setenv("DISPATCH_RADIUS_KM", "0")
+	t.Setenv("DISPATCH_POLL_INTERVAL_MS", "-10")
+	t.Setenv("DISPATCH_BATCH_SIZE", "500")
+	t.Setenv("DISPATCH_RETRY_DELAY_SECONDS", "0")
+
+	_, err := Load()
+	if err == nil {
+		t.Fatalf("expected validation error, got nil")
+	}
+	for _, want := range []string{
+		"DISPATCH_RADIUS_KM",
+		"DISPATCH_POLL_INTERVAL_MS",
+		"DISPATCH_BATCH_SIZE",
+		"DISPATCH_RETRY_DELAY_SECONDS",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("expected error containing %q, got %q", want, err.Error())
+		}
 	}
 }
