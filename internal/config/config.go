@@ -97,59 +97,16 @@ func Load() (Config, error) {
 		}
 	}
 
-	if raw := strings.TrimSpace(os.Getenv("DISPATCH_RADIUS_KM")); raw != "" {
-		radius, err := strconv.ParseFloat(raw, 64)
-		if err != nil || math.IsNaN(radius) || math.IsInf(radius, 0) || radius <= 0 {
-			errs = append(errs, fmt.Errorf("DISPATCH_RADIUS_KM must be a positive number"))
-		} else {
-			cfg.DispatchRadiusKM = radius
-		}
+	parsePositiveFloat("DISPATCH_RADIUS_KM", &cfg.DispatchRadiusKM, &errs)
+	if ms := 0; parseIntEnv("DISPATCH_POLL_INTERVAL_MS", 1, math.MaxInt, "a positive integer", &ms, &errs) {
+		cfg.DispatchPollInterval = time.Duration(ms) * time.Millisecond
 	}
-
-	if raw := strings.TrimSpace(os.Getenv("DISPATCH_POLL_INTERVAL_MS")); raw != "" {
-		ms, err := strconv.Atoi(raw)
-		if err != nil || ms <= 0 {
-			errs = append(errs, fmt.Errorf("DISPATCH_POLL_INTERVAL_MS must be a positive integer"))
-		} else {
-			cfg.DispatchPollInterval = time.Duration(ms) * time.Millisecond
-		}
+	parseIntEnv("DISPATCH_BATCH_SIZE", 1, maxDispatchBatchSize, fmt.Sprintf("between 1 and %d", maxDispatchBatchSize), &cfg.DispatchBatchSize, &errs)
+	if secs := 0; parseIntEnv("DISPATCH_RETRY_DELAY_SECONDS", 1, math.MaxInt, "a positive integer", &secs, &errs) {
+		cfg.DispatchRetryDelay = time.Duration(secs) * time.Second
 	}
-
-	if raw := strings.TrimSpace(os.Getenv("DISPATCH_BATCH_SIZE")); raw != "" {
-		size, err := strconv.Atoi(raw)
-		if err != nil || size < 1 || size > maxDispatchBatchSize {
-			errs = append(errs, fmt.Errorf("DISPATCH_BATCH_SIZE must be between 1 and %d", maxDispatchBatchSize))
-		} else {
-			cfg.DispatchBatchSize = size
-		}
-	}
-
-	if raw := strings.TrimSpace(os.Getenv("DISPATCH_RETRY_DELAY_SECONDS")); raw != "" {
-		secs, err := strconv.Atoi(raw)
-		if err != nil || secs < 1 {
-			errs = append(errs, fmt.Errorf("DISPATCH_RETRY_DELAY_SECONDS must be a positive integer"))
-		} else {
-			cfg.DispatchRetryDelay = time.Duration(secs) * time.Second
-		}
-	}
-
-	if raw := strings.TrimSpace(os.Getenv("ETA_AVG_SPEED_KMH")); raw != "" {
-		speed, err := strconv.ParseFloat(raw, 64)
-		if err != nil || math.IsNaN(speed) || math.IsInf(speed, 0) || speed <= 0 {
-			errs = append(errs, fmt.Errorf("ETA_AVG_SPEED_KMH must be a positive number"))
-		} else {
-			cfg.ETAAvgSpeedKMH = speed
-		}
-	}
-
-	if raw := strings.TrimSpace(os.Getenv("ETA_BUFFER_MINUTES")); raw != "" {
-		buf, err := strconv.Atoi(raw)
-		if err != nil || buf < 0 {
-			errs = append(errs, fmt.Errorf("ETA_BUFFER_MINUTES must be a non-negative integer"))
-		} else {
-			cfg.ETABufferMinutes = buf
-		}
-	}
+	parsePositiveFloat("ETA_AVG_SPEED_KMH", &cfg.ETAAvgSpeedKMH, &errs)
+	parseIntEnv("ETA_BUFFER_MINUTES", 0, math.MaxInt, "a non-negative integer", &cfg.ETABufferMinutes, &errs)
 
 	if cfg.AIModel == "" {
 		cfg.AIModel = support.DefaultAIModel
@@ -169,4 +126,31 @@ func Load() (Config, error) {
 	}
 
 	return cfg, nil
+}
+
+func parsePositiveFloat(key string, dst *float64, errs *[]error) {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return
+	}
+	v, err := strconv.ParseFloat(raw, 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 {
+		*errs = append(*errs, fmt.Errorf("%s must be a positive number", key))
+		return
+	}
+	*dst = v
+}
+
+func parseIntEnv(key string, minVal, maxVal int, ruleDesc string, dst *int, errs *[]error) bool {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return false
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil || v < minVal || v > maxVal {
+		*errs = append(*errs, fmt.Errorf("%s must be %s", key, ruleDesc))
+		return false
+	}
+	*dst = v
+	return true
 }

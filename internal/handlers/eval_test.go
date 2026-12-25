@@ -255,19 +255,7 @@ func TestCreateActorsIntegration(t *testing.T) {
 	}
 
 	var createdIDs []uuid.UUID
-	t.Cleanup(func() {
-		bg := context.Background()
-		for _, id := range createdIDs {
-			if _, err := pool.Exec(bg, "DELETE FROM riders WHERE user_id = $1", id); err != nil {
-				t.Logf("cleanup riders %s: %v", id, err)
-			}
-		}
-		for _, id := range createdIDs {
-			if _, err := pool.Exec(bg, "DELETE FROM users WHERE id = $1", id); err != nil {
-				t.Logf("cleanup users %s: %v", id, err)
-			}
-		}
-	})
+	t.Cleanup(func() { cleanupTestData(t, pool, nil, createdIDs) })
 
 	if len(resp.Riders) != 2 || len(resp.Restaurants) != 1 || len(resp.Customers) != 2 {
 		t.Fatalf("unexpected actor counts: %+v", resp)

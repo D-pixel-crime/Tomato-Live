@@ -102,7 +102,4 @@ func RequireRoles(allowed ...auth.Role) gin.HandlerFunc {
 	}
 }
 
-func RequireCustomer() gin.HandlerFunc   { return RequireRoles(auth.RoleCustomer) }
-func RequireRestaurant() gin.HandlerFunc { return RequireRoles(auth.RoleRestaurant) }
-func RequireRider() gin.HandlerFunc      { return RequireRoles(auth.RoleRider) }
-func RequireAdmin() gin.HandlerFunc      { return RequireRoles(auth.RoleAdmin) }
+func RequireCustomer() gin.HandlerFunc { return RequireRoles(auth.RoleCustomer) }

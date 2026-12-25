@@ -41,22 +41,18 @@ type PaymentWebhookResponse struct {
 
 type PaymentHandler struct {
 	repo      *repository.OrderRepository
-	publisher TrackingPublisher
+	publisher *HubPublisher
 	secret    string
-	tolerance time.Duration
-	now       func() time.Time
 }
 
 func NewPaymentHandler(repo *repository.OrderRepository, secret string) *PaymentHandler {
 	return &PaymentHandler{
-		repo:      repo,
-		secret:    secret,
-		tolerance: payments.DefaultTimestampTolerance,
-		now:       time.Now,
+		repo:   repo,
+		secret: secret,
 	}
 }
 
-func (h *PaymentHandler) SetPublisher(publisher TrackingPublisher) {
+func (h *PaymentHandler) SetPublisher(publisher *HubPublisher) {
 	h.publisher = publisher
 }
 
@@ -69,7 +65,7 @@ func (h *PaymentHandler) HandleWebhook(c *gin.Context) {
 	}
 
 	sigHeader := c.GetHeader("X-Signature")
-	if err := payments.VerifySignature(sigHeader, h.secret, rawBody, h.now(), h.tolerance); err != nil {
+	if err := payments.VerifySignature(sigHeader, h.secret, rawBody, time.Now(), payments.DefaultTimestampTolerance); err != nil {
 		if errors.Is(err, payments.ErrStaleTimestamp) {
 			middleware.WriteError(c, http.StatusUnauthorized, "stale_timestamp", "webhook timestamp outside allowed tolerance")
 			return

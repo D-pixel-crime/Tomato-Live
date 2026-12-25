@@ -231,21 +231,17 @@ func (r *OrderRepository) UpdateOrderStatus(
 		if _, err := tx.Exec(ctx, enqueueDispatchSQL, uuid.New(), orderID, string(dispatch.JobStatusPending)); err != nil {
 			return Order{}, fmt.Errorf("enqueue dispatch job: %w", err)
 		}
-	case orders.StatusPickedUp:
-		const updateAssignmentSQL = `
-			UPDATE order_assignments
-			SET status = $1, updated_at = clock_timestamp()
-			WHERE order_id = $2`
-		if _, err := tx.Exec(ctx, updateAssignmentSQL, string(dispatch.AssignmentStatusPickedUp), orderID); err != nil {
-			return Order{}, fmt.Errorf("update assignment status to PICKED_UP: %w", err)
+	case orders.StatusPickedUp, orders.StatusDelivered:
+		assignmentStatus := dispatch.AssignmentStatusPickedUp
+		if targetStatus == orders.StatusDelivered {
+			assignmentStatus = dispatch.AssignmentStatusDelivered
 		}
-	case orders.StatusDelivered:
-		const updateAssignmentSQL = `
-			UPDATE order_assignments
-			SET status = $1, updated_at = clock_timestamp()
-			WHERE order_id = $2`
-		if _, err := tx.Exec(ctx, updateAssignmentSQL, string(dispatch.AssignmentStatusDelivered), orderID); err != nil {
-			return Order{}, fmt.Errorf("update assignment status to DELIVERED: %w", err)
+		if _, err := tx.Exec(
+			ctx,
+			`UPDATE order_assignments SET status = $1, updated_at = clock_timestamp() WHERE order_id = $2`,
+			string(assignmentStatus), orderID,
+		); err != nil {
+			return Order{}, fmt.Errorf("update assignment status to %s: %w", assignmentStatus, err)
 		}
 	}
 

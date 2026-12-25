@@ -2,8 +2,6 @@ package handlers
 
 import (
 	"errors"
-	"fmt"
-	"math"
 	"net/http"
 	"time"
 
@@ -18,31 +16,6 @@ import (
 )
 
 const maxRiderBodyBytes = 16 * 1024
-
-type RiderLocationRequest struct {
-	Lat *float64 `json:"lat"`
-	Lng *float64 `json:"lng"`
-}
-
-func (r RiderLocationRequest) validate() (float64, float64, error) {
-	if r.Lat == nil || r.Lng == nil {
-		return 0, 0, fmt.Errorf("lat and lng are required")
-	}
-	lat, lng := *r.Lat, *r.Lng
-	if math.IsNaN(lat) || math.IsInf(lat, 0) || lat < -90 || lat > 90 {
-		return 0, 0, fmt.Errorf("lat must be between -90 and 90")
-	}
-	if math.IsNaN(lng) || math.IsInf(lng, 0) || lng < -180 || lng > 180 {
-		return 0, 0, fmt.Errorf("lng must be between -180 and 180")
-	}
-	if lat == 0 {
-		lat = 0
-	}
-	if lng == 0 {
-		lng = 0
-	}
-	return lat, lng, nil
-}
 
 type RiderLocationResponse struct {
 	RiderID    string    `json:"rider_id"`
@@ -71,14 +44,14 @@ type AcceptOfferResponse struct {
 
 type RiderHandler struct {
 	repo      *repository.DispatchRepository
-	publisher TrackingPublisher
+	publisher *HubPublisher
 }
 
 func NewRiderHandler(repo *repository.DispatchRepository) *RiderHandler {
 	return &RiderHandler{repo: repo}
 }
 
-func (h *RiderHandler) SetPublisher(publisher TrackingPublisher) {
+func (h *RiderHandler) SetPublisher(publisher *HubPublisher) {
 	h.publisher = publisher
 }
 
@@ -88,12 +61,12 @@ func (h *RiderHandler) UpdateLocation(c *gin.Context) {
 		return
 	}
 
-	var req RiderLocationRequest
+	var req Coordinates
 	if err := decodeStrictJSON(c, maxRiderBodyBytes, &req); err != nil {
 		middleware.WriteError(c, http.StatusBadRequest, "invalid_request", "invalid JSON payload")
 		return
 	}
-	lat, lng, err := req.validate()
+	lat, lng, err := validateCoordinates(req, "")
 	if err != nil {
 		middleware.WriteError(c, http.StatusBadRequest, "validation_error", err.Error())
 		return

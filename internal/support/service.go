@@ -178,7 +178,7 @@ func (s *Service) Ask(
 	}
 
 	if s.apiKey == "" {
-		return s.fallbackResponse(ctx, actorID, role, orderID, question, &snap, nil, fallbackNotConfigured)
+		return s.fallbackResponse(ctx, actorID, role, orderID, question, snap, fallbackNotConfigured)
 	}
 
 	aiCtx, cancel := context.WithTimeout(ctx, s.timeout)
@@ -190,7 +190,7 @@ func (s *Service) Ask(
 		if errors.Is(err, errMissingToolCalls) {
 			reason = fallbackNoToolGrounding
 		}
-		return s.fallbackResponse(ctx, actorID, role, orderID, question, &snap, nil, reason)
+		return s.fallbackResponse(ctx, actorID, role, orderID, question, snap, reason)
 	}
 	return resp, nil
 }
@@ -206,33 +206,15 @@ func (s *Service) fallbackResponse(
 	role auth.Role,
 	orderID uuid.UUID,
 	question string,
-	snap *tracking.Snapshot,
-	delay *DelayClassification,
+	snap tracking.Snapshot,
 	reason string,
 ) (Response, error) {
-	var currentSnap tracking.Snapshot
-	if snap != nil {
-		currentSnap = *snap
-	} else {
-		var err error
-		currentSnap, err = s.GetOrderSnapshot(ctx, actorID, role, orderID)
-		if err != nil {
-			return Response{}, err
-		}
+	delay, err := s.ClassifyDelayReason(ctx, actorID, role, orderID)
+	if err != nil {
+		return Response{}, err
 	}
 
-	var currentDelay DelayClassification
-	if delay != nil {
-		currentDelay = *delay
-	} else {
-		var err error
-		currentDelay, err = s.ClassifyDelayReason(ctx, actorID, role, orderID)
-		if err != nil {
-			return Response{}, err
-		}
-	}
-
-	answer := formatFallbackAnswer(currentSnap, currentDelay)
+	answer := formatFallbackAnswer(snap, delay)
 	r := reason
 	return Response{
 		OrderID:        orderID.String(),
@@ -245,8 +227,8 @@ func (s *Service) fallbackResponse(
 			{Name: ToolGetOrderSnapshot, Arguments: map[string]any{"order_id": orderID.String()}},
 			{Name: ToolClassifyDelay, Arguments: map[string]any{"order_id": orderID.String()}},
 		},
-		Snapshot: &currentSnap,
-		Delay:    &currentDelay,
+		Snapshot: &snap,
+		Delay:    &delay,
 	}, nil
 }
 

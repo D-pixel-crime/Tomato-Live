@@ -13,14 +13,18 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-func TestEvalRouteDisabledReturns404Envelope(t *testing.T) {
+func newTestRouter(t *testing.T) *gin.Engine {
+	t.Helper()
 	gin.SetMode(gin.TestMode)
 	tm, err := auth.NewTokenManager("router-test-secret-at-least-32-bytes-ok", time.Hour)
 	if err != nil {
 		t.Fatalf("NewTokenManager: %v", err)
 	}
+	return newRouter(config.Config{EnableEvalHooks: false}, nil, tm, nil)
+}
 
-	router := newRouter(config.Config{EnableEvalHooks: false}, nil, tm, nil)
+func TestEvalRouteDisabledReturns404Envelope(t *testing.T) {
+	router := newTestRouter(t)
 
 	req := httptest.NewRequest(http.MethodPost, "/api/eval/actors", nil)
 	rec := httptest.NewRecorder()
@@ -39,13 +43,7 @@ func TestEvalRouteDisabledReturns404Envelope(t *testing.T) {
 }
 
 func TestMethodNotAllowedEnvelope(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	tm, err := auth.NewTokenManager("router-test-secret-at-least-32-bytes-ok", time.Hour)
-	if err != nil {
-		t.Fatalf("NewTokenManager: %v", err)
-	}
-
-	router := newRouter(config.Config{EnableEvalHooks: false}, nil, tm, nil)
+	router := newTestRouter(t)
 
 	req := httptest.NewRequest(http.MethodPost, "/health", nil)
 	rec := httptest.NewRecorder()
@@ -64,13 +62,7 @@ func TestMethodNotAllowedEnvelope(t *testing.T) {
 }
 
 func TestDocsRoutesMounted(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	tm, err := auth.NewTokenManager("router-test-secret-at-least-32-bytes-ok", time.Hour)
-	if err != nil {
-		t.Fatalf("NewTokenManager: %v", err)
-	}
-
-	router := newRouter(config.Config{EnableEvalHooks: false}, nil, tm, nil)
+	router := newTestRouter(t)
 
 	for _, path := range []string{"/docs", "/openapi.json"} {
 		req := httptest.NewRequest(http.MethodGet, path, nil)

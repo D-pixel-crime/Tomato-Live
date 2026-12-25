@@ -26,7 +26,6 @@ type TrackingRecord struct {
 	RiderLat        *float64
 	RiderLng        *float64
 	RiderLastSeenAt *time.Time
-	CreatedAt       time.Time
 	UpdatedAt       time.Time
 }
 
@@ -72,15 +71,12 @@ type DelayFacts struct {
 	AssignedRiderID    *uuid.UUID
 	Status             orders.Status
 	PaymentStatus      orders.PaymentStatus
-	CreatedAt          time.Time
 	UpdatedAt          time.Time
 	RiderLat           *float64
 	RiderLng           *float64
 	RiderLastSeenAt    *time.Time
-	AssignedAt         *time.Time
 	HasPendingOffer    bool
 	ExpiredOfferCount  int
-	TotalOfferCount    int
 	PendingJobAttempts int
 	LastDispatchError  *string
 	ObservedAt         time.Time
@@ -110,7 +106,6 @@ func (r *TrackingRepository) GetTrackingOrder(ctx context.Context, orderID uuid.
 			ri.lat,
 			ri.lng,
 			ri.last_seen_at,
-			o.created_at,
 			o.updated_at
 		FROM orders o
 		LEFT JOIN riders ri ON ri.user_id = o.assigned_rider_id
@@ -130,7 +125,6 @@ func (r *TrackingRepository) GetTrackingOrder(ctx context.Context, orderID uuid.
 		&rec.RiderLat,
 		&rec.RiderLng,
 		&rec.RiderLastSeenAt,
-		&rec.CreatedAt,
 		&rec.UpdatedAt,
 	)
 	if err != nil {
@@ -184,12 +178,10 @@ func (r *TrackingRepository) GetDelayFacts(ctx context.Context, orderID uuid.UUI
 			o.assigned_rider_id,
 			o.status,
 			o.payment_status,
-			o.created_at,
 			o.updated_at,
 			ri.lat,
 			ri.lng,
 			ri.last_seen_at,
-			oa.assigned_at,
 			EXISTS (
 				SELECT 1
 				FROM dispatch_offers dof
@@ -203,11 +195,6 @@ func (r *TrackingRepository) GetDelayFacts(ctx context.Context, orderID uuid.UUI
 				WHERE dof.order_id = o.id
 				  AND dof.status = 'EXPIRED'
 			) AS expired_offer_count,
-			(
-				SELECT COUNT(*)
-				FROM dispatch_offers dof
-				WHERE dof.order_id = o.id
-			) AS total_offer_count,
 			COALESCE((
 				SELECT dj.attempts
 				FROM dispatch_jobs dj
@@ -225,7 +212,6 @@ func (r *TrackingRepository) GetDelayFacts(ctx context.Context, orderID uuid.UUI
 			clock_timestamp() AS observed_at
 		FROM orders o
 		LEFT JOIN riders ri ON ri.user_id = o.assigned_rider_id
-		LEFT JOIN order_assignments oa ON oa.order_id = o.id
 		WHERE o.id = $1`
 
 	var f DelayFacts
@@ -237,15 +223,12 @@ func (r *TrackingRepository) GetDelayFacts(ctx context.Context, orderID uuid.UUI
 		&f.AssignedRiderID,
 		&status,
 		&paymentStatus,
-		&f.CreatedAt,
 		&f.UpdatedAt,
 		&f.RiderLat,
 		&f.RiderLng,
 		&f.RiderLastSeenAt,
-		&f.AssignedAt,
 		&f.HasPendingOffer,
 		&f.ExpiredOfferCount,
-		&f.TotalOfferCount,
 		&f.PendingJobAttempts,
 		&f.LastDispatchError,
 		&f.ObservedAt,

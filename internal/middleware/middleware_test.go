@@ -95,11 +95,11 @@ func TestRoleCheckHelpers(t *testing.T) {
 	okHandler := func(c *gin.Context) { c.Status(http.StatusOK) }
 	router := gin.New()
 	router.GET("/customer", Auth(tm), RequireCustomer(), okHandler)
-	router.GET("/restaurant", Auth(tm), RequireRestaurant(), okHandler)
-	router.GET("/rider", Auth(tm), RequireRider(), okHandler)
-	router.GET("/admin", Auth(tm), RequireAdmin(), okHandler)
+	router.GET("/restaurant", Auth(tm), RequireRoles(auth.RoleRestaurant), okHandler)
+	router.GET("/rider", Auth(tm), RequireRoles(auth.RoleRider), okHandler)
+	router.GET("/admin", Auth(tm), RequireRoles(auth.RoleAdmin), okHandler)
 	router.GET("/ops", Auth(tm), RequireRoles(auth.RoleAdmin, auth.RoleRider), okHandler)
-	router.GET("/no-auth", RequireAdmin(), okHandler)
+	router.GET("/no-auth", RequireRoles(auth.RoleAdmin), okHandler)
 
 	cases := []struct {
 		path       string

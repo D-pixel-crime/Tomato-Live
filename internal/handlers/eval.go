@@ -34,6 +34,26 @@ type CreateActorsRequest struct {
 	RiderCapacity int         `json:"rider_capacity"`
 }
 
+func validateCoordinates(c Coordinates, prefix string) (float64, float64, error) {
+	if c.Lat == nil || c.Lng == nil {
+		return 0, 0, fmt.Errorf("%slat and %slng are required", prefix, prefix)
+	}
+	lat, lng := *c.Lat, *c.Lng
+	if math.IsNaN(lat) || math.IsInf(lat, 0) || lat < -90 || lat > 90 {
+		return 0, 0, fmt.Errorf("%slat must be between -90 and 90", prefix)
+	}
+	if math.IsNaN(lng) || math.IsInf(lng, 0) || lng < -180 || lng > 180 {
+		return 0, 0, fmt.Errorf("%slng must be between -180 and 180", prefix)
+	}
+	if lat == 0 {
+		lat = 0
+	}
+	if lng == 0 {
+		lng = 0
+	}
+	return lat, lng, nil
+}
+
 func (r CreateActorsRequest) Validate() error {
 	if r.Riders < 0 || r.Riders > maxActorsPerType {
 		return fmt.Errorf("riders must be between 0 and %d", maxActorsPerType)
@@ -44,16 +64,8 @@ func (r CreateActorsRequest) Validate() error {
 	if r.Customers < 0 || r.Customers > maxActorsPerType {
 		return fmt.Errorf("customers must be between 0 and %d", maxActorsPerType)
 	}
-	if r.Near.Lat == nil || r.Near.Lng == nil {
-		return fmt.Errorf("near.lat and near.lng are required")
-	}
-
-	lat, lng := *r.Near.Lat, *r.Near.Lng
-	if math.IsNaN(lat) || math.IsInf(lat, 0) || lat < -90 || lat > 90 {
-		return fmt.Errorf("near.lat must be between -90 and 90")
-	}
-	if math.IsNaN(lng) || math.IsInf(lng, 0) || lng < -180 || lng > 180 {
-		return fmt.Errorf("near.lng must be between -180 and 180")
+	if _, _, err := validateCoordinates(r.Near, "near."); err != nil {
+		return err
 	}
 
 	if r.Riders > 0 && (r.RiderCapacity < 1 || r.RiderCapacity > maxRiderCapacity) {

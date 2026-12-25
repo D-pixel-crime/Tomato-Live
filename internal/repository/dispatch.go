@@ -71,12 +71,10 @@ func (o DispatchOptions) withDefaults() DispatchOptions {
 }
 
 type DispatchJobResult struct {
-	JobID     uuid.UUID
-	OrderID   uuid.UUID
-	Action    string // "offered", "retry_scheduled", "already_offered", "cancelled"
-	OfferID   *uuid.UUID
-	RiderID   *uuid.UUID
-	ExpiresAt *time.Time
+	OrderID uuid.UUID
+	Action  string // "offered", "retry_scheduled", "already_offered", "cancelled"
+	OfferID *uuid.UUID
+	RiderID *uuid.UUID
 }
 
 type DispatchRepository struct {
@@ -348,7 +346,7 @@ func (r *DispatchRepository) ProcessNextDispatchJob(ctx context.Context, opts Di
 		if err := tx.Commit(ctx); err != nil {
 			return DispatchJobResult{}, false, fmt.Errorf("commit cancelled dispatch job: %w", err)
 		}
-		return DispatchJobResult{JobID: jobID, OrderID: orderID, Action: "cancelled"}, true, nil
+		return DispatchJobResult{OrderID: orderID, Action: "cancelled"}, true, nil
 	}
 
 	// Ensure at most one active pending offer per order; expire stale one inline if present.
@@ -372,11 +370,9 @@ func (r *DispatchRepository) ProcessNextDispatchJob(ctx context.Context, opts Di
 				return DispatchJobResult{}, false, fmt.Errorf("commit already-offered dispatch job: %w", err)
 			}
 			return DispatchJobResult{
-				JobID:     jobID,
-				OrderID:   orderID,
-				Action:    "already_offered",
-				OfferID:   &existingOfferID,
-				ExpiresAt: &existingExpiresAt,
+				OrderID: orderID,
+				Action:  "already_offered",
+				OfferID: &existingOfferID,
 			}, true, nil
 		}
 		if _, err := tx.Exec(
@@ -402,7 +398,7 @@ func (r *DispatchRepository) ProcessNextDispatchJob(ctx context.Context, opts Di
 			return DispatchJobResult{}, false, fmt.Errorf("create savepoint: %w", err)
 		}
 
-		offerID, expiresAt, offered, err := tryCreateOfferForRider(ctx, tx, orderID, candidateID, deliveryLat, deliveryLng, opts)
+		offerID, offered, err := tryCreateOfferForRider(ctx, tx, orderID, candidateID, deliveryLat, deliveryLng, opts)
 		if err != nil {
 			_, _ = tx.Exec(ctx, "ROLLBACK TO SAVEPOINT check_rider")
 			var pgErr *pgconn.PgError
@@ -432,12 +428,10 @@ func (r *DispatchRepository) ProcessNextDispatchJob(ctx context.Context, opts Di
 			return DispatchJobResult{}, false, fmt.Errorf("commit dispatch offer tx: %w", err)
 		}
 		return DispatchJobResult{
-			JobID:     jobID,
-			OrderID:   orderID,
-			Action:    "offered",
-			OfferID:   &offerID,
-			RiderID:   &candidateID,
-			ExpiresAt: &expiresAt,
+			OrderID: orderID,
+			Action:  "offered",
+			OfferID: &offerID,
+			RiderID: &candidateID,
 		}, true, nil
 	}
 
@@ -454,7 +448,7 @@ func (r *DispatchRepository) ProcessNextDispatchJob(ctx context.Context, opts Di
 	if err := tx.Commit(ctx); err != nil {
 		return DispatchJobResult{}, false, fmt.Errorf("commit rescheduled dispatch job: %w", err)
 	}
-	return DispatchJobResult{JobID: jobID, OrderID: orderID, Action: "retry_scheduled"}, true, nil
+	return DispatchJobResult{OrderID: orderID, Action: "retry_scheduled"}, true, nil
 }
 
 func findDispatchCandidates(
@@ -547,7 +541,7 @@ func tryCreateOfferForRider(
 	orderID, riderID uuid.UUID,
 	orderLat, orderLng float64,
 	opts DispatchOptions,
-) (uuid.UUID, time.Time, bool, error) {
+) (uuid.UUID, bool, error) {
 	var capacity int
 	var active bool
 	var lat, lng *float64
@@ -559,24 +553,24 @@ func tryCreateOfferForRider(
 		riderID,
 	).Scan(&capacity, &active, &lat, &lng, &lastSeenAt); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return uuid.Nil, time.Time{}, false, nil
+			return uuid.Nil, false, nil
 		}
-		return uuid.Nil, time.Time{}, false, fmt.Errorf("lock candidate rider: %w", err)
+		return uuid.Nil, false, fmt.Errorf("lock candidate rider: %w", err)
 	}
 
 	var txNow time.Time
 	if err := tx.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&txNow); err != nil {
-		return uuid.Nil, time.Time{}, false, fmt.Errorf("read clock_timestamp: %w", err)
+		return uuid.Nil, false, fmt.Errorf("read clock_timestamp: %w", err)
 	}
 
 	if !active || lat == nil || lng == nil || lastSeenAt == nil {
-		return uuid.Nil, time.Time{}, false, nil
+		return uuid.Nil, false, nil
 	}
 	if txNow.Sub(*lastSeenAt) > opts.StaleAfter {
-		return uuid.Nil, time.Time{}, false, nil
+		return uuid.Nil, false, nil
 	}
 	if dispatch.HaversineKM(orderLat, orderLng, *lat, *lng) > opts.RadiusKM {
-		return uuid.Nil, time.Time{}, false, nil
+		return uuid.Nil, false, nil
 	}
 
 	var alreadyOffered bool
@@ -585,18 +579,18 @@ func tryCreateOfferForRider(
 		`SELECT EXISTS(SELECT 1 FROM dispatch_offers WHERE order_id = $1 AND rider_id = $2)`,
 		orderID, riderID,
 	).Scan(&alreadyOffered); err != nil {
-		return uuid.Nil, time.Time{}, false, fmt.Errorf("check existing offer for rider: %w", err)
+		return uuid.Nil, false, fmt.Errorf("check existing offer for rider: %w", err)
 	}
 	if alreadyOffered {
-		return uuid.Nil, time.Time{}, false, nil
+		return uuid.Nil, false, nil
 	}
 
 	activeAssigned, pendingOffers, err := countRiderWorkload(ctx, tx, riderID, txNow, nil)
 	if err != nil {
-		return uuid.Nil, time.Time{}, false, err
+		return uuid.Nil, false, err
 	}
 	if activeAssigned+pendingOffers >= capacity {
-		return uuid.Nil, time.Time{}, false, nil
+		return uuid.Nil, false, nil
 	}
 
 	offerID := uuid.New()
@@ -607,10 +601,10 @@ func tryCreateOfferForRider(
 		 VALUES ($1, $2, $3, $4, $5, $6, $5)`,
 		offerID, orderID, riderID, string(dispatch.OfferStatusPending), txNow, expiresAt,
 	); err != nil {
-		return uuid.Nil, time.Time{}, false, err
+		return uuid.Nil, false, err
 	}
 
-	return offerID, expiresAt, true, nil
+	return offerID, true, nil
 }
 
 // AcceptOffer atomically verifies an offer's ownership, status, expiry, order state,
@@ -799,31 +793,17 @@ func countRiderWorkload(
 	}
 
 	var pendingOffers int
-	if excludeOfferID != nil {
-		if err := tx.QueryRow(
-			ctx,
-			`SELECT COUNT(*)
-			 FROM dispatch_offers
-			 WHERE rider_id = $1
-			   AND status = $2
-			   AND expires_at > $3
-			   AND id <> $4`,
-			riderID, string(dispatch.OfferStatusPending), now, *excludeOfferID,
-		).Scan(&pendingOffers); err != nil {
-			return 0, 0, fmt.Errorf("count other pending offers: %w", err)
-		}
-	} else {
-		if err := tx.QueryRow(
-			ctx,
-			`SELECT COUNT(*)
-			 FROM dispatch_offers
-			 WHERE rider_id = $1
-			   AND status = $2
-			   AND expires_at > $3`,
-			riderID, string(dispatch.OfferStatusPending), now,
-		).Scan(&pendingOffers); err != nil {
-			return 0, 0, fmt.Errorf("count pending offers: %w", err)
-		}
+	if err := tx.QueryRow(
+		ctx,
+		`SELECT COUNT(*)
+		 FROM dispatch_offers
+		 WHERE rider_id = $1
+		   AND status = $2
+		   AND expires_at > $3
+		   AND ($4::uuid IS NULL OR id <> $4)`,
+		riderID, string(dispatch.OfferStatusPending), now, excludeOfferID,
+	).Scan(&pendingOffers); err != nil {
+		return 0, 0, fmt.Errorf("count pending offers: %w", err)
 	}
 
 	return activeAssigned, pendingOffers, nil

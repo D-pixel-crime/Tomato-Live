@@ -217,7 +217,6 @@ func TestSupportToolsAndFallbackWithoutAPIKey(t *testing.T) {
 			DeliveryLat:     26.25,
 			DeliveryLng:     78.18,
 			// No rider location recorded -> ETA must be null.
-			CreatedAt: now.Add(-10 * time.Minute),
 			UpdatedAt: now.Add(-2 * time.Minute),
 		},
 		facts: repository.DelayFacts{
@@ -300,7 +299,6 @@ func TestSupportAskWithMockGeminiFunctionCallingAndThoughtSignature(t *testing.T
 			RiderLat:        &lat,
 			RiderLng:        &lng,
 			RiderLastSeenAt: &seen,
-			CreatedAt:       now.Add(-15 * time.Minute),
 			UpdatedAt:       now.Add(-2 * time.Minute),
 		},
 		facts: repository.DelayFacts{
@@ -494,7 +492,6 @@ func TestSupportAskFallsBackOnProviderErrorMissingAndInvalidToolCalls(t *testing
 			PaymentStatus: orders.PaymentPending,
 			DeliveryLat:   26.2,
 			DeliveryLng:   78.18,
-			CreatedAt:     now,
 			UpdatedAt:     now,
 		},
 		facts: repository.DelayFacts{

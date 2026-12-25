@@ -21,6 +21,7 @@ import (
 	"github.com/D-pixel-crime/tomato-live/migrations"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const testWebhookSecret = "handler-test-webhook-secret-32-bytes-ok"
@@ -50,6 +51,33 @@ func doJSONRequest(router *gin.Engine, method, path, token string, headers map[s
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
 	return rec
+}
+
+func cleanupTestData(t *testing.T, pool *pgxpool.Pool, orderIDs, userIDs []uuid.UUID) {
+	t.Helper()
+	bg := context.Background()
+	orderTables := []struct{ table, col string }{
+		{"order_assignments", "order_id"},
+		{"dispatch_offers", "order_id"},
+		{"dispatch_jobs", "order_id"},
+		{"order_idempotency_keys", "order_id"},
+		{"processed_webhook_events", "order_id"},
+		{"orders", "id"},
+	}
+	if len(orderIDs) > 0 {
+		for _, dt := range orderTables {
+			if _, err := pool.Exec(bg, "DELETE FROM "+dt.table+" WHERE "+dt.col+" = ANY($1)", orderIDs); err != nil {
+				t.Logf("cleanup %s: %v", dt.table, err)
+			}
+		}
+	}
+	if len(userIDs) > 0 {
+		for _, dt := range []struct{ table, col string }{{"riders", "user_id"}, {"users", "id"}} {
+			if _, err := pool.Exec(bg, "DELETE FROM "+dt.table+" WHERE "+dt.col+" = ANY($1)", userIDs); err != nil {
+				t.Logf("cleanup %s: %v", dt.table, err)
+			}
+		}
+	}
 }
 
 func TestOrderAndWebhookValidationHTTP(t *testing.T) {
@@ -199,39 +227,11 @@ func TestOrdersAndPaymentsIntegration(t *testing.T) {
 	}
 
 	var createdOrderIDs []uuid.UUID
-	t.Cleanup(func() {
-		bg := context.Background()
-		for _, oid := range createdOrderIDs {
-			if _, err := pool.Exec(bg, "DELETE FROM order_assignments WHERE order_id = $1", oid); err != nil {
-				t.Logf("cleanup order_assignments %s: %v", oid, err)
-			}
-			if _, err := pool.Exec(bg, "DELETE FROM dispatch_offers WHERE order_id = $1", oid); err != nil {
-				t.Logf("cleanup dispatch_offers %s: %v", oid, err)
-			}
-			if _, err := pool.Exec(bg, "DELETE FROM dispatch_jobs WHERE order_id = $1", oid); err != nil {
-				t.Logf("cleanup dispatch_jobs %s: %v", oid, err)
-			}
-			if _, err := pool.Exec(bg, "DELETE FROM order_idempotency_keys WHERE order_id = $1", oid); err != nil {
-				t.Logf("cleanup order_idempotency_keys %s: %v", oid, err)
-			}
-			if _, err := pool.Exec(bg, "DELETE FROM processed_webhook_events WHERE order_id = $1", oid); err != nil {
-				t.Logf("cleanup processed_webhook_events %s: %v", oid, err)
-			}
-			if _, err := pool.Exec(bg, "DELETE FROM orders WHERE id = $1", oid); err != nil {
-				t.Logf("cleanup orders %s: %v", oid, err)
-			}
-		}
-		for _, u := range users {
-			if _, err := pool.Exec(bg, "DELETE FROM riders WHERE user_id = $1", u.ID); err != nil {
-				t.Logf("cleanup riders %s: %v", u.ID, err)
-			}
-		}
-		for _, u := range users {
-			if _, err := pool.Exec(bg, "DELETE FROM users WHERE id = $1", u.ID); err != nil {
-				t.Logf("cleanup users %s: %v", u.ID, err)
-			}
-		}
-	})
+	userIDs := make([]uuid.UUID, 0, len(users))
+	for _, u := range users {
+		userIDs = append(userIDs, u.ID)
+	}
+	t.Cleanup(func() { cleanupTestData(t, pool, createdOrderIDs, userIDs) })
 
 	tokCustomerA, _ := tm.Generate(customerA, auth.RoleCustomer)
 	tokCustomerB, _ := tm.Generate(customerB, auth.RoleCustomer)

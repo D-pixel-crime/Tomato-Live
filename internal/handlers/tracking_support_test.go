@@ -122,7 +122,6 @@ func TestSSETrackingStreamBroadcastAuthAndCleanup(t *testing.T) {
 				PaymentStatus:   orders.PaymentSucceeded,
 				DeliveryLat:     26.25,
 				DeliveryLng:     78.18,
-				CreatedAt:       now,
 				UpdatedAt:       now,
 			},
 			orderB: {
@@ -133,7 +132,6 @@ func TestSSETrackingStreamBroadcastAuthAndCleanup(t *testing.T) {
 				PaymentStatus: orders.PaymentPending,
 				DeliveryLat:   26.30,
 				DeliveryLng:   78.20,
-				CreatedAt:     now,
 				UpdatedAt:     now,
 			},
 		},
@@ -367,38 +365,13 @@ func TestTrackingAndSupportIntegration(t *testing.T) {
 	}
 
 	var orderID uuid.UUID
+	userIDs := []uuid.UUID{customerID, otherCustomerID, restaurantID, riderID, otherRiderID}
 	t.Cleanup(func() {
-		bg := context.Background()
+		var orderIDs []uuid.UUID
 		if orderID != uuid.Nil {
-			if _, err := pool.Exec(bg, "DELETE FROM order_assignments WHERE order_id = $1", orderID); err != nil {
-				t.Logf("cleanup order_assignments %s: %v", orderID, err)
-			}
-			if _, err := pool.Exec(bg, "DELETE FROM dispatch_offers WHERE order_id = $1", orderID); err != nil {
-				t.Logf("cleanup dispatch_offers %s: %v", orderID, err)
-			}
-			if _, err := pool.Exec(bg, "DELETE FROM dispatch_jobs WHERE order_id = $1", orderID); err != nil {
-				t.Logf("cleanup dispatch_jobs %s: %v", orderID, err)
-			}
-			if _, err := pool.Exec(bg, "DELETE FROM order_idempotency_keys WHERE order_id = $1", orderID); err != nil {
-				t.Logf("cleanup order_idempotency_keys %s: %v", orderID, err)
-			}
-			if _, err := pool.Exec(bg, "DELETE FROM processed_webhook_events WHERE order_id = $1", orderID); err != nil {
-				t.Logf("cleanup processed_webhook_events %s: %v", orderID, err)
-			}
-			if _, err := pool.Exec(bg, "DELETE FROM orders WHERE id = $1", orderID); err != nil {
-				t.Logf("cleanup orders %s: %v", orderID, err)
-			}
+			orderIDs = []uuid.UUID{orderID}
 		}
-		for _, u := range users {
-			if _, err := pool.Exec(bg, "DELETE FROM riders WHERE user_id = $1", u.ID); err != nil {
-				t.Logf("cleanup riders %s: %v", u.ID, err)
-			}
-		}
-		for _, u := range users {
-			if _, err := pool.Exec(bg, "DELETE FROM users WHERE id = $1", u.ID); err != nil {
-				t.Logf("cleanup users %s: %v", u.ID, err)
-			}
-		}
+		cleanupTestData(t, pool, orderIDs, userIDs)
 	})
 
 	tokCust, _ := tm.Generate(customerID, auth.RoleCustomer)

@@ -34,15 +34,6 @@ const (
 	PaymentSucceeded PaymentStatus = "SUCCEEDED"
 )
 
-func (p PaymentStatus) Valid() bool {
-	switch p {
-	case PaymentPending, PaymentSucceeded:
-		return true
-	default:
-		return false
-	}
-}
-
 var (
 	ErrForbidden         = errors.New("forbidden")
 	ErrInvalidTransition = errors.New("invalid order status transition")

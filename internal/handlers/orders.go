@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"net/http"
 	"strings"
 	"time"
@@ -46,21 +45,9 @@ func (r CreateOrderRequest) validate() (validatedOrderInput, error) {
 	if r.Total == nil || *r.Total <= 0 {
 		return validatedOrderInput{}, fmt.Errorf("total must be a positive integer")
 	}
-	if r.DeliveryLocation.Lat == nil || r.DeliveryLocation.Lng == nil {
-		return validatedOrderInput{}, fmt.Errorf("delivery_location.lat and delivery_location.lng are required")
-	}
-	lat, lng := *r.DeliveryLocation.Lat, *r.DeliveryLocation.Lng
-	if math.IsNaN(lat) || math.IsInf(lat, 0) || lat < -90 || lat > 90 {
-		return validatedOrderInput{}, fmt.Errorf("delivery_location.lat must be between -90 and 90")
-	}
-	if math.IsNaN(lng) || math.IsInf(lng, 0) || lng < -180 || lng > 180 {
-		return validatedOrderInput{}, fmt.Errorf("delivery_location.lng must be between -180 and 180")
-	}
-	if lat == 0 {
-		lat = 0
-	}
-	if lng == 0 {
-		lng = 0
+	lat, lng, err := validateCoordinates(r.DeliveryLocation, "delivery_location.")
+	if err != nil {
+		return validatedOrderInput{}, err
 	}
 
 	return validatedOrderInput{
@@ -81,22 +68,17 @@ type UpdateOrderStatusRequest struct {
 	Status string `json:"status"`
 }
 
-type OrderLocationResponse struct {
-	Lat float64 `json:"lat"`
-	Lng float64 `json:"lng"`
-}
-
 type OrderResponse struct {
-	ID               string                `json:"id"`
-	CustomerID       string                `json:"customer_id"`
-	RestaurantID     string                `json:"restaurant_id"`
-	AssignedRiderID  *string               `json:"assigned_rider_id"`
-	Status           orders.Status         `json:"status"`
-	PaymentStatus    orders.PaymentStatus  `json:"payment_status"`
-	Total            int64                 `json:"total"`
-	DeliveryLocation OrderLocationResponse `json:"delivery_location"`
-	CreatedAt        time.Time             `json:"created_at"`
-	UpdatedAt        time.Time             `json:"updated_at"`
+	ID               string               `json:"id"`
+	CustomerID       string               `json:"customer_id"`
+	RestaurantID     string               `json:"restaurant_id"`
+	AssignedRiderID  *string              `json:"assigned_rider_id"`
+	Status           orders.Status        `json:"status"`
+	PaymentStatus    orders.PaymentStatus `json:"payment_status"`
+	Total            int64                `json:"total"`
+	DeliveryLocation tracking.Coordinates `json:"delivery_location"`
+	CreatedAt        time.Time            `json:"created_at"`
+	UpdatedAt        time.Time            `json:"updated_at"`
 }
 
 func toOrderResponse(o repository.Order) OrderResponse {
@@ -113,7 +95,7 @@ func toOrderResponse(o repository.Order) OrderResponse {
 		Status:          o.Status,
 		PaymentStatus:   o.PaymentStatus,
 		Total:           o.Total,
-		DeliveryLocation: OrderLocationResponse{
+		DeliveryLocation: tracking.Coordinates{
 			Lat: o.DeliveryLat,
 			Lng: o.DeliveryLng,
 		},
@@ -124,14 +106,14 @@ func toOrderResponse(o repository.Order) OrderResponse {
 
 type OrderHandler struct {
 	repo      *repository.OrderRepository
-	publisher TrackingPublisher
+	publisher *HubPublisher
 }
 
 func NewOrderHandler(repo *repository.OrderRepository) *OrderHandler {
 	return &OrderHandler{repo: repo}
 }
 
-func (h *OrderHandler) SetPublisher(publisher TrackingPublisher) {
+func (h *OrderHandler) SetPublisher(publisher *HubPublisher) {
 	h.publisher = publisher
 }
 

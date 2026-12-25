@@ -67,39 +67,7 @@ func TestDispatchAndConcurrencyIntegration(t *testing.T) {
 
 	var cleanupUsers []uuid.UUID
 	var cleanupOrders []uuid.UUID
-	t.Cleanup(func() {
-		bg := context.Background()
-		for _, oid := range cleanupOrders {
-			if _, err := pool.Exec(bg, "DELETE FROM order_assignments WHERE order_id = $1", oid); err != nil {
-				t.Logf("cleanup order_assignments %s: %v", oid, err)
-			}
-			if _, err := pool.Exec(bg, "DELETE FROM dispatch_offers WHERE order_id = $1", oid); err != nil {
-				t.Logf("cleanup dispatch_offers %s: %v", oid, err)
-			}
-			if _, err := pool.Exec(bg, "DELETE FROM dispatch_jobs WHERE order_id = $1", oid); err != nil {
-				t.Logf("cleanup dispatch_jobs %s: %v", oid, err)
-			}
-			if _, err := pool.Exec(bg, "DELETE FROM order_idempotency_keys WHERE order_id = $1", oid); err != nil {
-				t.Logf("cleanup order_idempotency_keys %s: %v", oid, err)
-			}
-			if _, err := pool.Exec(bg, "DELETE FROM processed_webhook_events WHERE order_id = $1", oid); err != nil {
-				t.Logf("cleanup processed_webhook_events %s: %v", oid, err)
-			}
-			if _, err := pool.Exec(bg, "DELETE FROM orders WHERE id = $1", oid); err != nil {
-				t.Logf("cleanup orders %s: %v", oid, err)
-			}
-		}
-		for _, uid := range cleanupUsers {
-			if _, err := pool.Exec(bg, "DELETE FROM riders WHERE user_id = $1", uid); err != nil {
-				t.Logf("cleanup riders %s: %v", uid, err)
-			}
-		}
-		for _, uid := range cleanupUsers {
-			if _, err := pool.Exec(bg, "DELETE FROM users WHERE id = $1", uid); err != nil {
-				t.Logf("cleanup users %s: %v", uid, err)
-			}
-		}
-	})
+	t.Cleanup(func() { cleanupTestData(t, pool, cleanupOrders, cleanupUsers) })
 
 	createUser := func(role auth.Role) (uuid.UUID, string) {
 		id := uuid.New()

@@ -29,12 +29,6 @@ type TrackingReader interface {
 	GetActiveOrderIDsForRider(ctx context.Context, riderID uuid.UUID) ([]uuid.UUID, error)
 }
 
-// TrackingPublisher notifies SSE subscribers after committed database changes.
-type TrackingPublisher interface {
-	PublishOrder(ctx context.Context, orderID uuid.UUID, eventType string)
-	PublishRiderLocation(ctx context.Context, riderID uuid.UUID)
-}
-
 // HubPublisher reads fresh database snapshots and publishes them to an in-memory Hub.
 type HubPublisher struct {
 	reader TrackingReader
@@ -95,18 +89,16 @@ func (p *HubPublisher) PublishRiderLocation(ctx context.Context, riderID uuid.UU
 
 // TrackingHandler serves GET /api/orders/:id/track over Server-Sent Events (SSE).
 type TrackingHandler struct {
-	reader    TrackingReader
-	hub       *tracking.Hub
-	etaCfg    tracking.ETAConfig
-	heartbeat time.Duration
+	reader TrackingReader
+	hub    *tracking.Hub
+	etaCfg tracking.ETAConfig
 }
 
 func NewTrackingHandler(reader TrackingReader, hub *tracking.Hub, etaCfg tracking.ETAConfig) *TrackingHandler {
 	return &TrackingHandler{
-		reader:    reader,
-		hub:       hub,
-		etaCfg:    etaCfg.WithDefaults(),
-		heartbeat: defaultSSEHeartbeat,
+		reader: reader,
+		hub:    hub,
+		etaCfg: etaCfg.WithDefaults(),
 	}
 }
 
@@ -174,11 +166,7 @@ func (h *TrackingHandler) TrackOrder(c *gin.Context) {
 		return
 	}
 
-	heartbeat := h.heartbeat
-	if heartbeat <= 0 {
-		heartbeat = defaultSSEHeartbeat
-	}
-	ticker := time.NewTicker(heartbeat)
+	ticker := time.NewTicker(defaultSSEHeartbeat)
 	defer ticker.Stop()
 
 	ctx := c.Request.Context()

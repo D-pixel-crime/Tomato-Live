@@ -191,7 +191,6 @@ func run(ctx context.Context, cfg simConfig) (retErr error) {
 	riderHandler := handlers.NewRiderHandler(dispatchRepo)
 	riderHandler.SetPublisher(pub)
 
-	router.GET("/health", handlers.Health(pool))
 	router.POST("/api/eval/actors", evalHandler.CreateActors)
 	router.POST("/api/payments/webhook", paymentHandler.HandleWebhook)
 
@@ -231,7 +230,6 @@ func run(ctx context.Context, cfg simConfig) (retErr error) {
 	userIDs := make([]uuid.UUID, 0, len(actors.Riders)+len(actors.Restaurants)+len(actors.Customers))
 	var orderIDsMu sync.Mutex
 	orderIDs := make([]uuid.UUID, 0, cfg.numOrders)
-	orderRestToken := make(map[string]string, cfg.numOrders)
 	orderStartTime := make(map[string]time.Time, cfg.numOrders)
 
 	var cleanupOnce sync.Once
@@ -261,14 +259,12 @@ func run(ctx context.Context, cfg simConfig) (retErr error) {
 		}()
 	}
 
-	riderTokenByID := make(map[string]string, len(actors.Riders))
 	for _, r := range actors.Riders {
 		uid, err := uuid.Parse(r.ID)
 		if err != nil {
 			return fmt.Errorf("parse rider id %q: %w", r.ID, err)
 		}
 		userIDs = append(userIDs, uid)
-		riderTokenByID[r.ID] = r.Token
 	}
 	for _, rs := range actors.Restaurants {
 		uid, err := uuid.Parse(rs.ID)
@@ -470,7 +466,6 @@ func run(ctx context.Context, cfg simConfig) (retErr error) {
 			oid := uuid.MustParse(ord.ID)
 			orderIDsMu.Lock()
 			orderIDs = append(orderIDs, oid)
-			orderRestToken[ord.ID] = rest.Token
 			orderStartTime[ord.ID] = started
 			orderIDsMu.Unlock()
 
