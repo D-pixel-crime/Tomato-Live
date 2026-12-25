@@ -62,3 +62,22 @@ func TestMethodNotAllowedEnvelope(t *testing.T) {
 		t.Fatalf("expected method_not_allowed, got %q", errResp.Error.Code)
 	}
 }
+
+func TestDocsRoutesMounted(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	tm, err := auth.NewTokenManager("router-test-secret-at-least-32-bytes-ok", time.Hour)
+	if err != nil {
+		t.Fatalf("NewTokenManager: %v", err)
+	}
+
+	router := newRouter(config.Config{EnableEvalHooks: false}, nil, tm, nil)
+
+	for _, path := range []string{"/docs", "/openapi.json"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 for %s, got %d", path, rec.Code)
+		}
+	}
+}

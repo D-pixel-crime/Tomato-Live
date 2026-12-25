@@ -273,8 +273,11 @@ func TestSupportToolsAndFallbackWithoutAPIKey(t *testing.T) {
 	}
 }
 
-func TestSupportAskWithMockProviderToolCalls(t *testing.T) {
-	const testKey = "sk-test-secret-do-not-leak"
+func TestSupportAskWithMockGeminiFunctionCallingAndThoughtSignature(t *testing.T) {
+	const testKey = "test-gemini-key-do-not-leak"
+	const testModel = "gemini-3.5-flash-lite"
+	const testSig = "sig_abc123_preserve_me"
+
 	now := time.Date(2026, 12, 24, 9, 0, 0, 0, time.UTC)
 	orderID := uuid.New()
 	otherOrderID := uuid.New()
@@ -317,49 +320,67 @@ func TestSupportAskWithMockProviderToolCalls(t *testing.T) {
 
 	var calls atomic.Int32
 	mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer "+testKey {
-			t.Errorf("missing expected Authorization header")
+		if r.URL.Path != "/models/"+testModel+":generateContent" {
+			t.Errorf("unexpected endpoint path: %q", r.URL.Path)
 		}
-		var req chatRequest
+		if r.Header.Get("x-goog-api-key") != testKey {
+			t.Errorf("missing expected x-goog-api-key header")
+		}
+		if r.Header.Get("Authorization") != "" {
+			t.Errorf("unexpected Authorization header on Gemini request")
+		}
+
+		var req geminiRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			t.Errorf("decode provider request: %v", err)
+			t.Errorf("decode Gemini request: %v", err)
 		}
-		// Verify exact 2 tools exposed.
-		if len(req.Tools) != 2 || req.Tools[0].Function.Name != "get_order_snapshot" || req.Tools[1].Function.Name != "classify_delay_reason" {
-			t.Errorf("unexpected tool definitions: %+v", req.Tools)
+		if req.SystemInstruction == nil || len(req.SystemInstruction.Parts) == 0 {
+			t.Errorf("expected systemInstruction")
+		}
+		// Verify exact 2 tool declarations exposed.
+		if len(req.Tools) != 1 || len(req.Tools[0].FunctionDeclarations) != 2 {
+			t.Errorf("unexpected tool declarations: %+v", req.Tools)
+		} else {
+			decls := req.Tools[0].FunctionDeclarations
+			if decls[0].Name != "get_order_snapshot" || decls[1].Name != "classify_delay_reason" {
+				t.Errorf("unexpected tool names: %q, %q", decls[0].Name, decls[1].Name)
+			}
 		}
 
 		n := calls.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		if n == 1 {
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"choices": []map[string]any{
+				"candidates": []map[string]any{
 					{
-						"message": map[string]any{
-							"role": "assistant",
-							"tool_calls": []map[string]any{
+						"content": map[string]any{
+							"role": "model",
+							"parts": []map[string]any{
 								{
-									"id":   "call_1",
-									"type": "function",
-									"function": map[string]any{
-										"name":      "get_order_snapshot",
-										"arguments": `{"order_id":"` + orderID.String() + `"}`,
+									"text":             "Checking order details...",
+									"thought":          true,
+									"thoughtSignature": "sig_thought_part",
+								},
+								{
+									"thoughtSignature": testSig,
+									"functionCall": map[string]any{
+										"id":   "fc_1",
+										"name": "get_order_snapshot",
+										"args": map[string]any{"order_id": orderID.String()},
 									},
 								},
 								{
-									"id":   "call_2",
-									"type": "function",
-									"function": map[string]any{
-										"name":      "classify_delay_reason",
-										"arguments": `{"order_id":"` + orderID.String() + `"}`,
+									"functionCall": map[string]any{
+										"id":   "fc_2",
+										"name": "classify_delay_reason",
+										"args": map[string]any{"order_id": orderID.String()},
 									},
 								},
 								{
-									"id":   "call_3",
-									"type": "function",
-									"function": map[string]any{
-										"name":      "get_order_snapshot",
-										"arguments": `{"order_id":"` + otherOrderID.String() + `"}`,
+									"functionCall": map[string]any{
+										"id":   "fc_3",
+										"name": "get_order_snapshot",
+										"args": map[string]any{"order_id": otherOrderID.String()},
 									},
 								},
 							},
@@ -370,23 +391,55 @@ func TestSupportAskWithMockProviderToolCalls(t *testing.T) {
 			return
 		}
 
-		// Ensure the cross-order tool call returned an error tool message.
+		// Verify thoughtSignature was replayed on the model turn.
+		sawSig := false
 		sawCrossOrderForbidden := false
-		for _, m := range req.Messages {
-			if m.Role == "tool" && m.ToolCallID == "call_3" && strings.Contains(m.Content, "forbidden") {
-				sawCrossOrderForbidden = true
+		sawSnapshotResult := false
+		for _, c := range req.Contents {
+			if c.Role == "model" {
+				for _, p := range c.Parts {
+					if p.ThoughtSignature == testSig && p.FunctionCall != nil && p.FunctionCall.Name == "get_order_snapshot" {
+						sawSig = true
+					}
+				}
 			}
+			if c.Role == "user" {
+				for _, p := range c.Parts {
+					if p.FunctionResponse == nil {
+						continue
+					}
+					if p.FunctionResponse.ID == "fc_1" && p.FunctionResponse.Name == "get_order_snapshot" {
+						if p.FunctionResponse.Response["status"] == "PICKED_UP" {
+							sawSnapshotResult = true
+						}
+					}
+					if p.FunctionResponse.ID == "fc_3" {
+						if raw, err := json.Marshal(p.FunctionResponse.Response); err == nil && strings.Contains(string(raw), "forbidden") {
+							sawCrossOrderForbidden = true
+						}
+					}
+				}
+			}
+		}
+		if !sawSig {
+			t.Errorf("thoughtSignature was not preserved when replaying model functionCall turn")
+		}
+		if !sawSnapshotResult {
+			t.Errorf("expected real snapshot status in fc_1 functionResponse")
 		}
 		if !sawCrossOrderForbidden {
 			t.Errorf("expected cross-order tool call to be rejected with forbidden")
 		}
 
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"choices": []map[string]any{
+			"candidates": []map[string]any{
 				{
-					"message": map[string]any{
-						"role":    "assistant",
-						"content": "Your order is PICKED_UP and payment SUCCEEDED. Reason: on_track.",
+					"content": map[string]any{
+						"role": "model",
+						"parts": []map[string]any{
+							{"text": "Internal reasoning hidden", "thought": true},
+							{"text": "Your order is PICKED_UP and payment SUCCEEDED. Reason: on_track."},
+						},
 					},
 				},
 			},
@@ -397,7 +450,7 @@ func TestSupportAskWithMockProviderToolCalls(t *testing.T) {
 	svc := NewService(ds, Config{
 		APIKey:    testKey,
 		BaseURL:   mockServer.URL,
-		Model:     "test-model",
+		Model:     testModel,
 		ETAConfig: tracking.ETAConfig{AvgSpeedKMH: 30, BufferMinutes: 3},
 	})
 
@@ -408,8 +461,8 @@ func TestSupportAskWithMockProviderToolCalls(t *testing.T) {
 	if resp.Mode != "ai" || resp.FallbackReason != nil {
 		t.Fatalf("expected ai mode with nil fallback_reason, got mode=%q reason=%v", resp.Mode, resp.FallbackReason)
 	}
-	if resp.Model == nil || *resp.Model != "test-model" {
-		t.Fatalf("expected model test-model, got %v", resp.Model)
+	if resp.Model == nil || *resp.Model != testModel {
+		t.Fatalf("expected model %s, got %v", testModel, resp.Model)
 	}
 	if resp.Snapshot == nil || resp.Snapshot.ETA == nil {
 		t.Fatalf("expected grounded snapshot with ETA, got %+v", resp.Snapshot)
@@ -417,13 +470,16 @@ func TestSupportAskWithMockProviderToolCalls(t *testing.T) {
 	if resp.Delay == nil || resp.Delay.Reason != "on_track" {
 		t.Fatalf("expected on_track delay classification, got %+v", resp.Delay)
 	}
+	if strings.Contains(resp.Answer, "Internal reasoning hidden") {
+		t.Fatalf("thought part leaked into final answer: %q", resp.Answer)
+	}
 	if strings.Contains(resp.Answer, testKey) {
 		t.Fatalf("response leaked API key")
 	}
 }
 
-func TestSupportAskFallsBackOnProviderErrorAndMissingToolCalls(t *testing.T) {
-	const testKey = "sk-provider-error-secret"
+func TestSupportAskFallsBackOnProviderErrorMissingAndInvalidToolCalls(t *testing.T) {
+	const testKey = "test-gemini-error-secret"
 	now := time.Now().UTC()
 	orderID := uuid.New()
 	customerID := uuid.New()
@@ -457,7 +513,7 @@ func TestSupportAskFallsBackOnProviderErrorAndMissingToolCalls(t *testing.T) {
 	}))
 	defer errServer.Close()
 
-	svcErr := NewService(ds, Config{APIKey: testKey, BaseURL: errServer.URL, Model: "test-model"})
+	svcErr := NewService(ds, Config{APIKey: testKey, BaseURL: errServer.URL, Model: "gemini-3.5-flash-lite"})
 	respErr, err := svcErr.Ask(context.Background(), customerID, auth.RoleCustomer, orderID, "Where is my order?")
 	if err != nil {
 		t.Fatalf("Ask should fall back on provider error, got err: %v", err)
@@ -472,14 +528,19 @@ func TestSupportAskFallsBackOnProviderErrorAndMissingToolCalls(t *testing.T) {
 	noToolServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"choices": []map[string]any{
-				{"message": map[string]any{"role": "assistant", "content": "Your rider is 2 minutes away!"}},
+			"candidates": []map[string]any{
+				{
+					"content": map[string]any{
+						"role":  "model",
+						"parts": []map[string]any{{"text": "Your rider is 2 minutes away!"}},
+					},
+				},
 			},
 		})
 	}))
 	defer noToolServer.Close()
 
-	svcNoTool := NewService(ds, Config{APIKey: testKey, BaseURL: noToolServer.URL, Model: "test-model"})
+	svcNoTool := NewService(ds, Config{APIKey: testKey, BaseURL: noToolServer.URL, Model: "gemini-3.5-flash-lite"})
 	respNoTool, err := svcNoTool.Ask(context.Background(), customerID, auth.RoleCustomer, orderID, "Where is my order?")
 	if err != nil {
 		t.Fatalf("Ask should fall back when model skips tool calls, got err: %v", err)
@@ -489,5 +550,31 @@ func TestSupportAskFallsBackOnProviderErrorAndMissingToolCalls(t *testing.T) {
 	}
 	if strings.Contains(respNoTool.Answer, "2 minutes away") {
 		t.Fatalf("ungrounded AI hallucination must not be returned")
+	}
+
+	invalidToolServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"candidates": []map[string]any{
+				{
+					"content": map[string]any{
+						"role": "model",
+						"parts": []map[string]any{
+							{"functionCall": map[string]any{"name": "", "args": map[string]any{}}},
+						},
+					},
+				},
+			},
+		})
+	}))
+	defer invalidToolServer.Close()
+
+	svcInvalid := NewService(ds, Config{APIKey: testKey, BaseURL: invalidToolServer.URL, Model: "gemini-3.5-flash-lite"})
+	respInvalid, err := svcInvalid.Ask(context.Background(), customerID, auth.RoleCustomer, orderID, "Where is my order?")
+	if err != nil {
+		t.Fatalf("Ask should fall back on invalid tool call, got err: %v", err)
+	}
+	if respInvalid.Mode != "fallback" || respInvalid.FallbackReason == nil || *respInvalid.FallbackReason != "ai_provider_unavailable" {
+		t.Fatalf("unexpected fallback on invalid tool call: %+v", respInvalid)
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -21,8 +22,8 @@ import (
 const (
 	ToolGetOrderSnapshot    = "get_order_snapshot"
 	ToolClassifyDelay       = "classify_delay_reason"
-	DefaultAIBaseURL        = "https://api.openai.com/v1"
-	DefaultAIModel          = "gpt-4o-mini"
+	DefaultAIBaseURL        = "https://generativelanguage.googleapis.com/v1beta"
+	DefaultAIModel          = "gemini-3.5-flash-lite"
 	DefaultAITimeout        = 15 * time.Second
 	maxToolCallRounds       = 4
 	maxProviderBodyBytes    = 1 << 20
@@ -53,7 +54,7 @@ type DataSource interface {
 	GetDelayFacts(ctx context.Context, orderID uuid.UUID) (repository.DelayFacts, error)
 }
 
-// Config configures the optional OpenAI-compatible AI provider.
+// Config configures the optional Google Gemini AI provider.
 type Config struct {
 	APIKey     string
 	BaseURL    string
@@ -83,7 +84,7 @@ type Response struct {
 }
 
 // Service implements grounded order support using exactly two tool functions
-// and a deterministic backend fallback when AI is unconfigured or unavailable.
+// via Gemini's native generateContent API, with a deterministic backend fallback.
 type Service struct {
 	data       DataSource
 	apiKey     string
@@ -156,8 +157,8 @@ func (s *Service) ClassifyDelayReason(
 	return ClassifyDelay(facts), nil
 }
 
-// Ask authorizes access to orderID and answers question using the configured AI provider's
-// native tool/function calling API, falling back deterministically when unavailable.
+// Ask authorizes access to orderID and answers question using Gemini's native
+// function calling API, falling back deterministically when unavailable.
 func (s *Service) Ask(
 	ctx context.Context,
 	actorID uuid.UUID,
@@ -194,7 +195,10 @@ func (s *Service) Ask(
 	return resp, nil
 }
 
-var errMissingToolCalls = errors.New("model did not call get_order_snapshot")
+var (
+	errMissingToolCalls = errors.New("model did not call get_order_snapshot")
+	errInvalidToolCall  = errors.New("model returned invalid tool call")
+)
 
 func (s *Service) fallbackResponse(
 	ctx context.Context,
@@ -277,77 +281,79 @@ func formatFallbackAnswer(snap tracking.Snapshot, delay DelayClassification) str
 	return strings.Join(parts, " ")
 }
 
-// OpenAI-compatible Chat Completions request/response types.
-type chatRequest struct {
-	Model      string           `json:"model"`
-	Messages   []chatMessage    `json:"messages"`
-	Tools      []toolDefinition `json:"tools"`
-	ToolChoice string           `json:"tool_choice,omitempty"`
+// Gemini native generateContent REST API request/response types.
+type geminiRequest struct {
+	SystemInstruction *geminiContent  `json:"systemInstruction,omitempty"`
+	Contents          []geminiContent `json:"contents"`
+	Tools             []geminiTool    `json:"tools,omitempty"`
 }
 
-type chatMessage struct {
-	Role       string         `json:"role"`
-	Content    string         `json:"content,omitempty"`
-	ToolCalls  []chatToolCall `json:"tool_calls,omitempty"`
-	ToolCallID string         `json:"tool_call_id,omitempty"`
+type geminiContent struct {
+	Role  string       `json:"role,omitempty"`
+	Parts []geminiPart `json:"parts"`
 }
 
-type chatToolCall struct {
-	ID       string           `json:"id"`
-	Type     string           `json:"type"`
-	Function chatFunctionCall `json:"function"`
+type geminiPart struct {
+	Text             string                  `json:"text,omitempty"`
+	Thought          bool                    `json:"thought,omitempty"`
+	ThoughtSignature string                  `json:"thoughtSignature,omitempty"`
+	FunctionCall     *geminiFunctionCall     `json:"functionCall,omitempty"`
+	FunctionResponse *geminiFunctionResponse `json:"functionResponse,omitempty"`
 }
 
-type chatFunctionCall struct {
-	Name      string `json:"name"`
-	Arguments string `json:"arguments"`
+type geminiFunctionCall struct {
+	ID   string         `json:"id,omitempty"`
+	Name string         `json:"name"`
+	Args map[string]any `json:"args,omitempty"`
 }
 
-type toolDefinition struct {
-	Type     string             `json:"type"`
-	Function functionDefinition `json:"function"`
+type geminiFunctionResponse struct {
+	ID       string         `json:"id,omitempty"`
+	Name     string         `json:"name"`
+	Response map[string]any `json:"response"`
 }
 
-type functionDefinition struct {
+type geminiTool struct {
+	FunctionDeclarations []geminiFunctionDeclaration `json:"functionDeclarations"`
+}
+
+type geminiFunctionDeclaration struct {
 	Name        string         `json:"name"`
 	Description string         `json:"description"`
 	Parameters  map[string]any `json:"parameters"`
 }
 
-type chatResponse struct {
-	Choices []struct {
-		Message chatMessage `json:"message"`
-	} `json:"choices"`
+type geminiResponse struct {
+	Candidates []struct {
+		Content geminiContent `json:"content"`
+	} `json:"candidates"`
 }
 
-func supportToolDefinitions() []toolDefinition {
+func supportToolDefinitions() []geminiTool {
 	orderIDSchema := map[string]any{
-		"type": "object",
+		"type": "OBJECT",
 		"properties": map[string]any{
 			"order_id": map[string]any{
-				"type":        "string",
+				"type":        "STRING",
 				"description": "UUID of the order being queried.",
 			},
 		},
-		"required":             []string{"order_id"},
-		"additionalProperties": false,
+		"required": []string{"order_id"},
 	}
 
-	return []toolDefinition{
+	return []geminiTool{
 		{
-			Type: "function",
-			Function: functionDefinition{
-				Name:        ToolGetOrderSnapshot,
-				Description: "Fetch the real authorized order snapshot including order status, payment status, assigned rider, latest rider location, and straight-line ETA (or null if unavailable).",
-				Parameters:  orderIDSchema,
-			},
-		},
-		{
-			Type: "function",
-			Function: functionDefinition{
-				Name:        ToolClassifyDelay,
-				Description: "Classify any order delay deterministically from database facts and return a reason, whether it is confirmed, summary, and supporting evidence.",
-				Parameters:  orderIDSchema,
+			FunctionDeclarations: []geminiFunctionDeclaration{
+				{
+					Name:        ToolGetOrderSnapshot,
+					Description: "Fetch the real authorized order snapshot including order status, payment status, assigned rider, latest rider location, and straight-line ETA (or null if unavailable).",
+					Parameters:  orderIDSchema,
+				},
+				{
+					Name:        ToolClassifyDelay,
+					Description: "Classify any order delay deterministically from database facts and return a reason, whether it is confirmed, summary, and supporting evidence.",
+					Parameters:  orderIDSchema,
+				},
 			},
 		},
 	}
@@ -360,9 +366,14 @@ func (s *Service) askWithAI(
 	orderID uuid.UUID,
 	question string,
 ) (Response, error) {
-	messages := []chatMessage{
-		{Role: "system", Content: systemPrompt},
-		{Role: "user", Content: fmt.Sprintf("order_id: %s\nquestion: %s", orderID.String(), question)},
+	systemInstruction := &geminiContent{
+		Parts: []geminiPart{{Text: systemPrompt}},
+	}
+	contents := []geminiContent{
+		{
+			Role:  "user",
+			Parts: []geminiPart{{Text: fmt.Sprintf("order_id: %s\nquestion: %s", orderID.String(), question)}},
+		},
 	}
 	tools := supportToolDefinitions()
 
@@ -371,21 +382,28 @@ func (s *Service) askWithAI(
 	var delay *DelayClassification
 
 	for round := 0; round < maxToolCallRounds; round++ {
-		choice, err := s.callProvider(ctx, chatRequest{
-			Model:      s.model,
-			Messages:   messages,
-			Tools:      tools,
-			ToolChoice: "auto",
+		modelContent, err := s.callProvider(ctx, geminiRequest{
+			SystemInstruction: systemInstruction,
+			Contents:          contents,
+			Tools:             tools,
 		})
 		if err != nil {
 			return Response{}, err
 		}
 
-		if len(choice.ToolCalls) == 0 {
+		// Collect functionCall parts from the model response.
+		var calls []*geminiFunctionCall
+		for i := range modelContent.Parts {
+			if modelContent.Parts[i].FunctionCall != nil {
+				calls = append(calls, modelContent.Parts[i].FunctionCall)
+			}
+		}
+
+		if len(calls) == 0 {
 			if snapshot == nil {
 				return Response{}, errMissingToolCalls
 			}
-			answer := strings.TrimSpace(choice.Content)
+			answer := extractAnswerText(modelContent.Parts)
 			if answer == "" {
 				return Response{}, errors.New("empty AI answer")
 			}
@@ -403,9 +421,16 @@ func (s *Service) askWithAI(
 			}, nil
 		}
 
-		messages = append(messages, choice)
-		for _, tc := range choice.ToolCalls {
-			resultJSON, rec, snapOut, delayOut := s.executeToolCall(ctx, actorID, role, orderID, tc.Function.Name, tc.Function.Arguments)
+		// Replay the full model content unchanged (preserving thoughtSignature and thought parts).
+		modelContent.Role = "model"
+		contents = append(contents, modelContent)
+
+		responseParts := make([]geminiPart, 0, len(calls))
+		for _, fc := range calls {
+			if strings.TrimSpace(fc.Name) == "" {
+				return Response{}, errInvalidToolCall
+			}
+			resultObj, rec, snapOut, delayOut := s.executeToolCall(ctx, actorID, role, orderID, fc.Name, fc.Args)
 			toolCalls = append(toolCalls, rec)
 			if snapOut != nil {
 				snapshot = snapOut
@@ -413,15 +438,35 @@ func (s *Service) askWithAI(
 			if delayOut != nil {
 				delay = delayOut
 			}
-			messages = append(messages, chatMessage{
-				Role:       "tool",
-				ToolCallID: tc.ID,
-				Content:    resultJSON,
+			responseParts = append(responseParts, geminiPart{
+				FunctionResponse: &geminiFunctionResponse{
+					ID:       fc.ID,
+					Name:     fc.Name,
+					Response: resultObj,
+				},
 			})
 		}
+
+		contents = append(contents, geminiContent{
+			Role:  "user",
+			Parts: responseParts,
+		})
 	}
 
 	return Response{}, errors.New("exceeded maximum tool call rounds")
+}
+
+func extractAnswerText(parts []geminiPart) string {
+	var texts []string
+	for _, p := range parts {
+		if p.Thought {
+			continue
+		}
+		if t := strings.TrimSpace(p.Text); t != "" {
+			texts = append(texts, t)
+		}
+	}
+	return strings.TrimSpace(strings.Join(texts, "\n"))
 }
 
 func (s *Service) executeToolCall(
@@ -430,97 +475,107 @@ func (s *Service) executeToolCall(
 	role auth.Role,
 	authorizedOrderID uuid.UUID,
 	name string,
-	rawArgs string,
-) (string, ToolCallRecord, *tracking.Snapshot, *DelayClassification) {
-	var parsedArgs map[string]any
-	_ = json.Unmarshal([]byte(rawArgs), &parsedArgs)
-	if parsedArgs == nil {
-		parsedArgs = map[string]any{}
+	rawArgs map[string]any,
+) (map[string]any, ToolCallRecord, *tracking.Snapshot, *DelayClassification) {
+	args := rawArgs
+	if args == nil {
+		args = map[string]any{}
 	}
-	rec := ToolCallRecord{Name: name, Arguments: parsedArgs}
+	rec := ToolCallRecord{Name: name, Arguments: args}
 
-	orderIDVal, _ := parsedArgs["order_id"].(string)
+	orderIDVal, _ := args["order_id"].(string)
 	parsedID, err := uuid.Parse(strings.TrimSpace(orderIDVal))
 	if err != nil || parsedID == uuid.Nil {
-		return marshalToolError("invalid_order_id", "order_id must be a valid UUID"), rec, nil, nil
+		return toolErrorObject("invalid_order_id", "order_id must be a valid UUID"), rec, nil, nil
 	}
 	if parsedID != authorizedOrderID {
-		return marshalToolError("forbidden", "tool order_id must match the requested order"), rec, nil, nil
+		return toolErrorObject("forbidden", "tool order_id must match the requested order"), rec, nil, nil
 	}
 
 	switch name {
 	case ToolGetOrderSnapshot:
 		snap, err := s.GetOrderSnapshot(ctx, actorID, role, parsedID)
 		if err != nil {
-			return marshalToolError("tool_error", "failed to fetch order snapshot"), rec, nil, nil
+			return toolErrorObject("tool_error", "failed to fetch order snapshot"), rec, nil, nil
 		}
-		b, err := json.Marshal(snap)
+		obj, err := structToMap(snap)
 		if err != nil {
-			return marshalToolError("tool_error", "failed to encode order snapshot"), rec, nil, nil
+			return toolErrorObject("tool_error", "failed to encode order snapshot"), rec, nil, nil
 		}
-		return string(b), rec, &snap, nil
+		return obj, rec, &snap, nil
 
 	case ToolClassifyDelay:
 		cls, err := s.ClassifyDelayReason(ctx, actorID, role, parsedID)
 		if err != nil {
-			return marshalToolError("tool_error", "failed to classify delay reason"), rec, nil, nil
+			return toolErrorObject("tool_error", "failed to classify delay reason"), rec, nil, nil
 		}
-		b, err := json.Marshal(cls)
+		obj, err := structToMap(cls)
 		if err != nil {
-			return marshalToolError("tool_error", "failed to encode delay classification"), rec, nil, nil
+			return toolErrorObject("tool_error", "failed to encode delay classification"), rec, nil, nil
 		}
-		return string(b), rec, nil, &cls
+		return obj, rec, nil, &cls
 
 	default:
-		return marshalToolError("unknown_tool", "unsupported tool name"), rec, nil, nil
+		return toolErrorObject("unknown_tool", "unsupported tool name"), rec, nil, nil
 	}
 }
 
-func marshalToolError(code, msg string) string {
-	b, _ := json.Marshal(map[string]any{
+func structToMap(v any) (map[string]any, error) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	var out map[string]any
+	if err := json.Unmarshal(b, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func toolErrorObject(code, msg string) map[string]any {
+	return map[string]any{
 		"error": map[string]string{
 			"code":    code,
 			"message": msg,
 		},
-	})
-	return string(b)
+	}
 }
 
-func (s *Service) callProvider(ctx context.Context, payload chatRequest) (chatMessage, error) {
+func (s *Service) callProvider(ctx context.Context, payload geminiRequest) (geminiContent, error) {
 	body, err := json.Marshal(payload)
 	if err != nil {
-		return chatMessage{}, fmt.Errorf("encode AI request: %w", err)
+		return geminiContent{}, fmt.Errorf("encode AI request: %w", err)
 	}
 
-	endpoint := s.baseURL + "/chat/completions"
+	endpoint := fmt.Sprintf("%s/models/%s:generateContent", s.baseURL, url.PathEscape(s.model))
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
-		return chatMessage{}, errors.New("failed to construct AI provider request")
+		return geminiContent{}, errors.New("failed to construct AI provider request")
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+s.apiKey)
+	req.Header.Set("x-goog-api-key", s.apiKey)
 
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
 		// Do not include raw url/header errors that could leak sensitive details.
-		return chatMessage{}, errors.New("AI provider request failed")
+		return geminiContent{}, errors.New("AI provider request failed")
 	}
 	defer resp.Body.Close()
 
 	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, maxProviderBodyBytes))
 	if err != nil {
-		return chatMessage{}, errors.New("failed to read AI provider response")
+		return geminiContent{}, errors.New("failed to read AI provider response")
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return chatMessage{}, fmt.Errorf("AI provider returned HTTP %d", resp.StatusCode)
+		return geminiContent{}, fmt.Errorf("AI provider returned HTTP %d", resp.StatusCode)
 	}
 
-	var parsed chatResponse
+	var parsed geminiResponse
 	if err := json.Unmarshal(respBytes, &parsed); err != nil {
-		return chatMessage{}, errors.New("failed to decode AI provider response")
+		return geminiContent{}, errors.New("failed to decode AI provider response")
 	}
-	if len(parsed.Choices) == 0 {
-		return chatMessage{}, errors.New("AI provider returned no choices")
+	if len(parsed.Candidates) == 0 {
+		return geminiContent{}, errors.New("AI provider returned no candidates")
 	}
-	return parsed.Choices[0].Message, nil
+	return parsed.Candidates[0].Content, nil
 }

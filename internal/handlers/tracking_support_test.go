@@ -347,15 +347,20 @@ func TestTrackingAndSupportIntegration(t *testing.T) {
 
 	now := time.Now().UTC()
 	customerID := uuid.New()
+	otherCustomerID := uuid.New()
 	restaurantID := uuid.New()
 	riderID := uuid.New()
+	otherRiderID := uuid.New()
 	users := []repository.User{
 		{ID: customerID, Role: auth.RoleCustomer, CreatedAt: now},
+		{ID: otherCustomerID, Role: auth.RoleCustomer, CreatedAt: now},
 		{ID: restaurantID, Role: auth.RoleRestaurant, CreatedAt: now},
 		{ID: riderID, Role: auth.RoleRider, CreatedAt: now},
+		{ID: otherRiderID, Role: auth.RoleRider, CreatedAt: now},
 	}
 	riders := []repository.Rider{
 		{UserID: riderID, Capacity: 2, Active: true, Lat: 26.20, Lng: 78.18, UpdatedAt: now},
+		{UserID: otherRiderID, Capacity: 2, Active: true, Lat: 26.20, Lng: 78.18, UpdatedAt: now},
 	}
 	if err := actorRepo.CreateActors(ctx, users, riders); err != nil {
 		t.Fatalf("CreateActors: %v", err)
@@ -397,8 +402,10 @@ func TestTrackingAndSupportIntegration(t *testing.T) {
 	})
 
 	tokCust, _ := tm.Generate(customerID, auth.RoleCustomer)
+	tokOtherCust, _ := tm.Generate(otherCustomerID, auth.RoleCustomer)
 	tokRest, _ := tm.Generate(restaurantID, auth.RoleRestaurant)
 	tokRider, _ := tm.Generate(riderID, auth.RoleRider)
+	tokOtherRider, _ := tm.Generate(otherRiderID, auth.RoleRider)
 
 	// Create order.
 	body := fmt.Sprintf(`{"restaurant_id":"%s","total":500,"delivery_location":{"lat":26.25,"lng":78.18}}`, restaurantID)
@@ -409,6 +416,30 @@ func TestTrackingAndSupportIntegration(t *testing.T) {
 	var created OrderResponse
 	_ = json.Unmarshal(recCreate.Body.Bytes(), &created)
 	orderID = uuid.MustParse(created.ID)
+
+	// Unauthorized callers must be rejected before opening an SSE stream or calling support.
+	for name, tok := range map[string]string{
+		"other_customer":   tokOtherCust,
+		"unassigned_rider": tokOtherRider,
+	} {
+		unauthTrackReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/orders/"+created.ID+"/track", nil)
+		unauthTrackReq.Header.Set("Authorization", "Bearer "+tok)
+		unauthTrackResp, err := http.DefaultClient.Do(unauthTrackReq)
+		if err != nil {
+			t.Fatalf("%s track request error: %v", name, err)
+		}
+		unauthTrackResp.Body.Close()
+		if unauthTrackResp.StatusCode != http.StatusForbidden {
+			t.Fatalf("%s track expected 403, got %d", name, unauthTrackResp.StatusCode)
+		}
+		recUnauthSupport := doJSONRequest(router, http.MethodPost, "/api/support/ask", tok, nil, fmt.Sprintf(`{"order_id":"%s","question":"Where is my order?"}`, created.ID))
+		if recUnauthSupport.Code != http.StatusForbidden {
+			t.Fatalf("%s support expected 403, got %d (body=%s)", name, recUnauthSupport.Code, recUnauthSupport.Body.String())
+		}
+	}
+	if hub.SubscriberCount(orderID) != 0 {
+		t.Fatalf("unauthorized callers must not leave SSE subscribers")
+	}
 
 	// Open SSE stream right after creation.
 	streamCtx, cancel := context.WithCancel(context.Background())

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -11,8 +12,20 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+const defaultMaxPoolConns int32 = 12
+
 func Connect(ctx context.Context, databaseURL string) (*pgxpool.Pool, error) {
-	pool, err := pgxpool.New(ctx, databaseURL)
+	cfg, err := pgxpool.ParseConfig(databaseURL)
+	if err != nil {
+		return nil, fmt.Errorf("parse database config: %w", err)
+	}
+	// Cap default pool size so multi-core hosts do not exceed managed session-pooler limits
+	// (e.g. Supabase session mode pool_size=15). Explicit pool_max_conns in the URL wins.
+	if !hasPoolMaxConnsParam(databaseURL) && cfg.MaxConns > defaultMaxPoolConns {
+		cfg.MaxConns = defaultMaxPoolConns
+	}
+
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("create pgx pool: %w", err)
 	}
@@ -26,6 +39,14 @@ func Connect(ctx context.Context, databaseURL string) (*pgxpool.Pool, error) {
 	}
 
 	return pool, nil
+}
+
+func hasPoolMaxConnsParam(databaseURL string) bool {
+	u, err := url.Parse(databaseURL)
+	if err != nil {
+		return false
+	}
+	return u.Query().Has("pool_max_conns")
 }
 
 func Migrate(ctx context.Context, pool *pgxpool.Pool, fsys fs.FS) error {

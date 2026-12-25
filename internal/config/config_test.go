@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/D-pixel-crime/tomato-live/internal/dispatch"
-	"github.com/D-pixel-crime/tomato-live/internal/support"
 	"github.com/D-pixel-crime/tomato-live/internal/tracking"
 )
 
@@ -21,6 +20,9 @@ func TestLoadValidDefaults(t *testing.T) {
 	t.Setenv("JWT_SECRET", validSecret)
 	t.Setenv("WEBHOOK_SECRET", validWebhookSecret)
 	t.Setenv("ENABLE_EVAL_HOOKS", "")
+	t.Setenv("AI_API_KEY", "")
+	t.Setenv("AI_MODEL", "")
+	t.Setenv("AI_BASE_URL", "")
 
 	cfg, err := Load()
 	if err != nil {
@@ -56,11 +58,11 @@ func TestLoadValidDefaults(t *testing.T) {
 	if cfg.AIAPIKey != "" {
 		t.Fatalf("expected empty AIAPIKey by default")
 	}
-	if cfg.AIModel != support.DefaultAIModel {
-		t.Fatalf("expected default AIModel %q, got %q", support.DefaultAIModel, cfg.AIModel)
+	if cfg.AIModel != "gemini-3.5-flash-lite" {
+		t.Fatalf("expected default AIModel %q, got %q", "gemini-3.5-flash-lite", cfg.AIModel)
 	}
-	if cfg.AIBaseURL != support.DefaultAIBaseURL {
-		t.Fatalf("expected default AIBaseURL %q, got %q", support.DefaultAIBaseURL, cfg.AIBaseURL)
+	if cfg.AIBaseURL != "https://generativelanguage.googleapis.com/v1beta" {
+		t.Fatalf("expected default AIBaseURL %q, got %q", "https://generativelanguage.googleapis.com/v1beta", cfg.AIBaseURL)
 	}
 }
 

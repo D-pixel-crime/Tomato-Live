@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"log"
 	"net/http"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"github.com/D-pixel-crime/tomato-live/internal/config"
 	"github.com/D-pixel-crime/tomato-live/internal/database"
 	"github.com/D-pixel-crime/tomato-live/internal/dispatch"
+	"github.com/D-pixel-crime/tomato-live/internal/docs"
 	"github.com/D-pixel-crime/tomato-live/internal/handlers"
 	"github.com/D-pixel-crime/tomato-live/internal/middleware"
 	"github.com/D-pixel-crime/tomato-live/internal/repository"
@@ -28,6 +30,9 @@ import (
 const defaultTokenTTL = 24 * time.Hour
 
 func main() {
+	migrateOnly := flag.Bool("migrate-only", false, "apply embedded SQL migrations and exit")
+	flag.Parse()
+
 	cfg, err := config.Load()
 	if err != nil {
 		log.Fatalf("invalid configuration: %v", err)
@@ -44,6 +49,10 @@ func main() {
 
 	if err := database.Migrate(ctx, pool, migrations.Files); err != nil {
 		log.Fatalf("failed to run migrations: %v", err)
+	}
+	if *migrateOnly {
+		log.Printf("migrations applied successfully")
+		return
 	}
 
 	tokens, err := auth.NewTokenManager(cfg.JWTSecret, defaultTokenTTL)
@@ -79,12 +88,17 @@ func main() {
 
 	trackingHub := tracking.NewHub()
 	router := newRouter(cfg, pool, tokens, trackingHub)
+	// WriteTimeout is intentionally omitted so long-lived SSE streams are not terminated.
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,
 		Handler:           router,
 		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    1 << 20,
 	}
 
+	serverErr := make(chan error, 1)
 	go func() {
 		log.Printf(
 			"server listening on :%s (eval_hooks=%t ai_configured=%t eta_speed_kmh=%.1f eta_buffer_min=%d)",
@@ -95,11 +109,18 @@ func main() {
 			cfg.ETABufferMinutes,
 		)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Fatalf("server error: %v", err)
+			serverErr <- err
 		}
 	}()
 
-	<-ctx.Done()
+	var runErr error
+	select {
+	case <-ctx.Done():
+	case runErr = <-serverErr:
+		log.Printf("server error: %v", runErr)
+		stop()
+	}
+
 	trackingHub.Close()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -108,6 +129,10 @@ func main() {
 		log.Printf("graceful shutdown error: %v", err)
 	}
 	workerWG.Wait()
+	if runErr != nil {
+		pool.Close()
+		os.Exit(1)
+	}
 }
 
 func newRouter(cfg config.Config, pool *pgxpool.Pool, tokens *auth.TokenManager, trackingHub *tracking.Hub) *gin.Engine {
@@ -127,6 +152,8 @@ func newRouter(cfg config.Config, pool *pgxpool.Pool, tokens *auth.TokenManager,
 	})
 
 	router.GET("/health", handlers.Health(pool))
+	router.GET("/openapi.json", docs.SpecHandler)
+	router.GET("/docs", docs.UIHandler)
 
 	etaCfg := tracking.ETAConfig{
 		AvgSpeedKMH:   cfg.ETAAvgSpeedKMH,

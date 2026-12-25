@@ -1,7 +1,9 @@
 package handlers
 
 import (
+	"encoding/json"
 	"fmt"
+	"io"
 	"math"
 	"net/http"
 	"time"
@@ -16,6 +18,7 @@ import (
 const (
 	maxActorsPerType = 100
 	maxRiderCapacity = 50
+	maxEvalBodyBytes = 64 * 1024
 )
 
 type Coordinates struct {
@@ -93,8 +96,14 @@ func NewEvalHandler(repo *repository.ActorRepository, tokens *auth.TokenManager)
 }
 
 func (h *EvalHandler) CreateActors(c *gin.Context) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxEvalBodyBytes)
 	var req CreateActorsRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
+	dec := json.NewDecoder(c.Request.Body)
+	if err := dec.Decode(&req); err != nil {
+		middleware.WriteError(c, http.StatusBadRequest, "invalid_request", "invalid JSON payload")
+		return
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
 		middleware.WriteError(c, http.StatusBadRequest, "invalid_request", "invalid JSON payload")
 		return
 	}

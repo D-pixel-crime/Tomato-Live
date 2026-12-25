@@ -621,6 +621,162 @@ func TestDispatchAndConcurrencyIntegration(t *testing.T) {
 		runCapacityRace(t, ctx, pool, dispatchRepo, opts, baseLat, baseLng, custID, custTok, restID, restTok, createRider, createReadyOrder, dbTimeAgo, 1, 4)
 		runCapacityRace(t, ctx, pool, dispatchRepo, opts, baseLat, baseLng, custID, custTok, restID, restTok, createRider, createReadyOrder, dbTimeAgo, 2, 5)
 	})
+
+	t.Run("concurrent dispatch workers and rider accepts produce zero double assignments or capacity overflow", func(t *testing.T) {
+		const (
+			numRiders   = 3
+			riderCap    = 2
+			numOrders   = 8
+			numWorkers  = 3
+			maxAttempts = 10
+		)
+		fresh := dbTimeAgo(1 * time.Second)
+		riderIDs := make([]uuid.UUID, numRiders)
+		riderToks := make([]string, numRiders)
+		for i := 0; i < numRiders; i++ {
+			id, tok := createRider(riderCap, baseLat+float64(i)*0.001, baseLng, &fresh)
+			riderIDs[i] = id
+			riderToks[i] = tok
+		}
+		defer func() {
+			_, _ = pool.Exec(ctx, `UPDATE riders SET active = false WHERE user_id = ANY($1)`, riderIDs)
+		}()
+
+		orderIDs := make([]uuid.UUID, numOrders)
+		for i := 0; i < numOrders; i++ {
+			orderIDs[i] = createReadyOrder(custID, custTok, restID, restTok, baseLat, baseLng)
+		}
+		defer func() {
+			for _, oid := range orderIDs {
+				cleanupOrderDispatch(oid)
+			}
+		}()
+
+		// Refresh rider heartbeats right before starting workers so network setup latency doesn't age them out.
+		if _, err := pool.Exec(ctx, `UPDATE riders SET last_seen_at = clock_timestamp() WHERE user_id = ANY($1)`, riderIDs); err != nil {
+			t.Fatalf("refresh rider last_seen_at: %v", err)
+		}
+
+		// Run multiple dispatch workers and rider acceptors concurrently.
+		var wg sync.WaitGroup
+		workersDone := make(chan struct{})
+		workerErrs := make(chan error, numWorkers+numRiders*2)
+		for w := 0; w < numWorkers; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for i := 0; i < maxAttempts; i++ {
+					if _, found, err := dispatchRepo.ProcessNextDispatchJob(ctx, opts); err != nil {
+						workerErrs <- err
+						return
+					} else if !found {
+						return
+					}
+				}
+			}()
+		}
+
+		// Simultaneously have each rider poll until workers finish (plus a final drain sweep)
+		// and attempt to accept every offer (twice concurrently).
+		var acceptWG sync.WaitGroup
+		for i := 0; i < numRiders; i++ {
+			acceptWG.Add(1)
+			go func(idx int) {
+				defer acceptWG.Done()
+				rid := riderIDs[idx]
+				tok := riderToks[idx]
+				pollOnce := func() {
+					offers, err := dispatchRepo.ListPendingOffers(ctx, rid)
+					if err != nil {
+						return
+					}
+					for _, o := range offers {
+						var dupWG sync.WaitGroup
+						for attempt := 0; attempt < 2; attempt++ {
+							dupWG.Add(1)
+							go func(offerID uuid.UUID) {
+								defer dupWG.Done()
+								path := fmt.Sprintf("/api/riders/%s/offers/%s/accept", rid, offerID)
+								rec := doJSONRequest(router, http.MethodPost, path, tok, nil, "")
+								if rec.Code != http.StatusOK && rec.Code != http.StatusConflict {
+									workerErrs <- fmt.Errorf("unexpected accept status %d (body=%s)", rec.Code, rec.Body.String())
+								}
+							}(o.OfferID)
+						}
+						dupWG.Wait()
+					}
+				}
+				for {
+					pollOnce()
+					select {
+					case <-workersDone:
+						// Final pass after workers exit so offers committed just before exit are raced too.
+						pollOnce()
+						return
+					case <-time.After(150 * time.Millisecond):
+					}
+				}
+			}(i)
+		}
+
+		wg.Wait()
+		close(workersDone)
+		acceptWG.Wait()
+		close(workerErrs)
+
+		for err := range workerErrs {
+			t.Fatalf("concurrent worker/accept race error: %v", err)
+		}
+
+		// Verify DB invariants: zero double assignments, zero duplicate (order,rider) offers, zero capacity overflow.
+		var doubleAssign int
+		if err := pool.QueryRow(ctx, `
+			SELECT COUNT(*) FROM (
+				SELECT order_id FROM order_assignments WHERE order_id = ANY($1) GROUP BY order_id HAVING COUNT(*) > 1
+			) d`, orderIDs).Scan(&doubleAssign); err != nil {
+			t.Fatalf("check double assignments: %v", err)
+		}
+		if doubleAssign != 0 {
+			t.Fatalf("detected %d double assignments", doubleAssign)
+		}
+
+		var dupOffers int
+		if err := pool.QueryRow(ctx, `
+			SELECT COUNT(*) FROM (
+				SELECT order_id, rider_id FROM dispatch_offers WHERE order_id = ANY($1) GROUP BY order_id, rider_id HAVING COUNT(*) > 1
+			) d`, orderIDs).Scan(&dupOffers); err != nil {
+			t.Fatalf("check duplicate offers: %v", err)
+		}
+		if dupOffers != 0 {
+			t.Fatalf("detected %d duplicate (order_id, rider_id) offers", dupOffers)
+		}
+
+		var assignedCount int
+		if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM order_assignments WHERE order_id = ANY($1)`, orderIDs).Scan(&assignedCount); err != nil {
+			t.Fatalf("count assignments: %v", err)
+		}
+		if assignedCount == 0 {
+			t.Fatalf("expected at least 1 assigned order in race test, got 0")
+		}
+		if assignedCount > numRiders*riderCap {
+			t.Fatalf("assigned %d orders exceeding total fleet capacity %d", assignedCount, numRiders*riderCap)
+		}
+
+		for _, rid := range riderIDs {
+			var activeLoad int
+			if err := pool.QueryRow(ctx, `
+				SELECT
+					(SELECT COUNT(*) FROM orders WHERE assigned_rider_id = $1 AND status IN ('READY', 'PICKED_UP')) +
+					(SELECT COUNT(*) FROM dispatch_offers WHERE rider_id = $1 AND status = 'PENDING' AND expires_at > clock_timestamp())`,
+				rid,
+			).Scan(&activeLoad); err != nil {
+				t.Fatalf("check rider load: %v", err)
+			}
+			if activeLoad > riderCap {
+				t.Fatalf("rider %s capacity overflow: load=%d capacity=%d", rid, activeLoad, riderCap)
+			}
+		}
+	})
 }
 
 func runCapacityRace(
